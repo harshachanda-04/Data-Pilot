@@ -16,6 +16,7 @@ dist-ssr/
 # Local runtime data & secrets
 .env
 backend/data/
+docs/
 *.joblib
 *.pkl
 frontend/dist/
