@@ -32,6 +32,11 @@ from app.schemas.experiment import (  # noqa: E402
     PreparationPreviewRequest,
     PreprocessingOptions,
 )
+from app.services.merge_service import (  # noqa: E402
+    analyze_compatibility,
+    combine_dataframes,
+    save_combined_dataset,
+)
 from app.services.profiling_service import (  # noqa: E402
     compute_correlation_matrix,
     profile_dataframe,
@@ -77,6 +82,7 @@ DARK_BG = "#18181b"
 NAV_ITEMS = [
     "Dashboard",
     "Analyze",
+    "Combine Datasets",
     "Preparation",
     "AutoML",
     "Results & Predict",
@@ -188,6 +194,10 @@ with st.sidebar:
     st.markdown("### :material/query_stats: DataPilot")
     st.caption("Leakage-safe tabular AutoML workbench")
 
+    pending_nav = st.session_state.pop("dp_pending_nav", None)
+    if pending_nav in NAV_ITEMS:
+        st.session_state.dp_nav = pending_nav
+
     section = st.radio(
         "Workspace",
         NAV_ITEMS,
@@ -195,27 +205,36 @@ with st.sidebar:
     )
     st.divider()
 
-    uploaded = st.file_uploader(
-        "Upload CSV or XLSX",
+    uploaded_files = st.file_uploader(
+        "Upload one or more CSV / XLSX files",
         type=["csv", "xlsx"],
+        accept_multiple_files=True,
         key="dp_uploader",
-        help="Max 25 MB, up to 50,000 rows × 200 columns. Raw files stay immutable.",
+        help="Upload multiple related files at once to stack rows or join on a shared key.",
     )
-    if uploaded is not None:
-        token = f"{uploaded.name}:{uploaded.size}"
-        if st.session_state.get("dp_last_upload") != token:
+    if uploaded_files:
+        seen_tokens: set[str] = st.session_state.setdefault("dp_seen_uploads", set())
+        newly_loaded = 0
+        for uf in uploaded_files:
+            token = f"{uf.name}:{uf.size}"
+            if token in seen_tokens:
+                continue
             try:
                 meta, _ = ingest_upload(
-                    filename=uploaded.name,
-                    content=uploaded.getvalue(),
+                    filename=uf.name,
+                    content=uf.getvalue(),
                     storage=STORAGE,
                     settings=SETTINGS,
                 )
-                st.session_state.dp_last_upload = token
+                seen_tokens.add(token)
                 _reset_dataset_state(meta["dataset_id"])
-                st.toast(f"Loaded {meta['filename']} ({meta['row_count']:,} rows).")
+                newly_loaded += 1
             except AppError as exc:
-                st.error(exc.message, title="Upload rejected")
+                st.error(f"{uf.name}: {exc.message}", title="Upload rejected")
+        if newly_loaded == 1:
+            st.toast("Dataset uploaded and ready.")
+        elif newly_loaded >= 2:
+            st.toast(f"Uploaded {newly_loaded} datasets. Open Combine Datasets to inspect relevance & merge.")
 
     st.caption("Synthetic sample datasets")
     c_s1, c_s2 = st.columns(2)
@@ -228,14 +247,33 @@ with st.sidebar:
             _load_sample("regression", "housing_regression_sample.csv")
             st.rerun()
 
-    st.divider()
-    if st.session_state.dp_dataset_id:
-        active_meta = STORAGE.load_dataset_metadata(st.session_state.dp_dataset_id)
-        st.markdown("**Active dataset**")
-        st.caption(
-            f"`{active_meta['filename']}`  \n"
-            f"{active_meta.get('row_count', 0):,} rows × {active_meta.get('column_count', 0)} cols"
+    all_ds_meta = STORAGE.list_dataset_metadata()
+    if all_ds_meta:
+        st.divider()
+        id_list = [m["dataset_id"] for m in all_ds_meta]
+        label_map = {
+            m["dataset_id"]: f"{m['filename']} ({m.get('row_count', 0):,}×{m.get('column_count', 0)})"
+            for m in all_ds_meta
+        }
+        cur_idx = id_list.index(st.session_state.dp_dataset_id) if st.session_state.dp_dataset_id in id_list else 0
+        picked_ds = st.selectbox(
+            f"Datasets ({len(all_ds_meta)})",
+            id_list,
+            index=cur_idx,
+            format_func=lambda i: label_map[i],
+            key="dp_ds_switcher",
         )
+        if picked_ds != st.session_state.dp_dataset_id:
+            _reset_dataset_state(picked_ds)
+            st.rerun()
+        if len(all_ds_meta) >= 2:
+            st.button(
+                ":material/merge: Combine uploaded files",
+                width="stretch",
+                key="sb_combine_btn",
+                on_click=_go_to,
+                args=("Combine Datasets",),
+            )
     if st.session_state.dp_experiment_id:
         st.markdown("**Active experiment**")
         st.caption(f"`{st.session_state.dp_experiment_id}`")
@@ -274,6 +312,123 @@ if section == "Model Library":
         width="stretch",
         alt="Catalog of installed and optional supervised machine learning algorithms",
     )
+    st.stop()
+
+if section == "Combine Datasets":
+    st.title("Combine multiple datasets")
+    st.caption("Upload 2 or more related CSV/XLSX files in the sidebar to inspect schema overlap, detect shared join keys, preview, and merge them into a single dataset for AutoML.")
+    all_meta = STORAGE.list_dataset_metadata()
+    if len(all_meta) < 2:
+        st.info(
+            f"Currently {len(all_meta)} dataset(s) loaded. Upload at least **2** CSV or XLSX files in the sidebar (you can select multiple files at once), or click both sample buttons to try combining.",
+            title="Need at least 2 datasets",
+        )
+        st.stop()
+
+    name_lookup = {
+        m["dataset_id"]: f"{m['filename']} ({m.get('row_count', 0):,} rows × {m.get('column_count', 0)} cols)"
+        for m in all_meta
+    }
+    picked_ids = st.multiselect(
+        "Select datasets to combine",
+        list(name_lookup.keys()),
+        default=list(name_lookup.keys())[:2],
+        format_func=lambda i: name_lookup[i],
+        key="merge_pick_ids",
+    )
+    if len(picked_ids) < 2:
+        st.warning("Select at least 2 datasets to analyze compatibility.")
+        st.stop()
+
+    named_dfs = [
+        (did, STORAGE.load_dataset_metadata(did)["filename"], _load_cached_df(did, str(SETTINGS.data_dir)))
+        for did in picked_ids
+    ]
+    compat = analyze_compatibility(named_dfs)
+
+    with st.container(border=True):
+        st.subheader("Smart relevance check")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Datasets selected", str(compat["dataset_count"]))
+        c2.metric("Shared columns", f"{len(compat['common_columns'])} / {len(compat['all_columns'])}")
+        c3.metric("Schema overlap", f"{compat['schema_overlap_pct']}%")
+        st.info(compat["summary"], title=f"Recommended: {compat['recommended_mode']}")
+        if compat["candidate_keys"]:
+            st.caption("Detected shared join key candidates:")
+            st.dataframe(
+                pd.DataFrame(compat["candidate_keys"]),
+                hide_index=True,
+                width="stretch",
+                alt="Candidate join keys with value overlap and uniqueness metrics",
+            )
+
+    combine_mode = st.segmented_control(
+        "Combine mode",
+        ["Stack rows (concat)", "Join by shared key (merge)"],
+        default="Stack rows (concat)" if compat["recommended_mode"] == "concat" else "Join by shared key (merge)",
+        key="merge_mode",
+    )
+    is_concat = combine_mode == "Stack rows (concat)"
+    align = "union"
+    add_source = True
+    join_key: str | None = None
+    join_type = "inner"
+
+    if is_concat:
+        o1, o2 = st.columns(2)
+        align = o1.selectbox("Column alignment", ["union", "intersection"], key="merge_align", help="union keeps all columns; intersection keeps only shared columns.")
+        add_source = o2.checkbox("Add _source_file column", value=True, key="merge_add_src")
+    else:
+        if not compat["common_columns"]:
+            st.error("These datasets have no matching column names to join on.", title="No shared key")
+            st.stop()
+        key_default = compat["candidate_keys"][0]["column"] if compat["candidate_keys"] else compat["common_columns"][0]
+        o1, o2 = st.columns(2)
+        join_key = o1.selectbox(
+            "Shared join key",
+            compat["common_columns"],
+            index=compat["common_columns"].index(key_default),
+            key="merge_join_key",
+        )
+        join_type = o2.selectbox("Join type", ["inner", "left", "outer"], index=1, key="merge_join_type")
+
+    try:
+        preview_df = combine_dataframes(
+            named_dfs,
+            mode="concat" if is_concat else "merge",
+            settings=SETTINGS,
+            align=align,  # type: ignore[arg-type]
+            add_source_column=add_source,
+            join_key=join_key,
+            join_type=join_type,  # type: ignore[arg-type]
+        )
+        st.markdown(f"**Combined preview** — `{len(preview_df):,}` rows × `{len(preview_df.columns)}` columns")
+        st.dataframe(
+            preview_df.head(50),
+            width="stretch",
+            alt="Preview of the first 50 rows of the combined dataset",
+        )
+        out_col, btn_col = st.columns([2, 1], vertical_alignment="bottom")
+        out_name = out_col.text_input("New dataset name", value="combined_dataset.csv", key="merge_out_name")
+        if btn_col.button("Create & open combined dataset", type="primary", width="stretch", key="merge_save_btn"):
+            new_meta, _ = save_combined_dataset(
+                dataset_ids=picked_ids,
+                output_name=out_name,
+                mode="concat" if is_concat else "merge",
+                storage=STORAGE,
+                settings=SETTINGS,
+                align=align,  # type: ignore[arg-type]
+                add_source_column=add_source,
+                join_key=join_key,
+                join_type=join_type,  # type: ignore[arg-type]
+            )
+            _reset_dataset_state(new_meta["dataset_id"])
+            st.session_state.dp_pending_nav = "Dashboard"
+            st.rerun()
+    except AppError as exc:
+        st.error(exc.message, title="Cannot combine datasets")
+        if exc.hint:
+            st.caption(exc.hint)
     st.stop()
 
 # Empty state when no dataset is loaded

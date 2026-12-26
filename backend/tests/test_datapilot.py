@@ -311,3 +311,47 @@ def test_correlations_live_predict_and_delete_experiment(client: TestClient) -> 
     deleted = client.delete(f"/api/v1/experiments/{eid}")
     assert deleted.status_code == 200 and deleted.json()["deleted"] is True
     assert client.get(f"/api/v1/experiments/{eid}").status_code == 404
+
+
+def test_multi_dataset_compatibility_concat_and_merge(client: TestClient) -> None:
+    # 1. Stack two monthly sales files with identical schema
+    jan = b"customer_id,amount,region\nC1,100,north\nC2,200,south\n"
+    feb = b"customer_id,amount,region\nC1,150,north\nC3,250,east\n"
+    r1 = client.post("/api/v1/datasets", files={"file": ("jan.csv", jan, "text/csv")})
+    r2 = client.post("/api/v1/datasets", files={"file": ("feb.csv", feb, "text/csv")})
+    assert r1.status_code == 201 and r2.status_code == 201
+    id1, id2 = r1.json()["dataset_id"], r2.json()["dataset_id"]
+
+    compat = client.post("/api/v1/datasets/compatibility", json={"dataset_ids": [id1, id2]}).json()
+    assert compat["recommended_mode"] == "concat"
+    assert compat["schema_overlap_pct"] == 100.0
+
+    stacked = client.post(
+        "/api/v1/datasets/merge",
+        json={"dataset_ids": [id1, id2], "output_name": "q1_sales.csv", "mode": "concat", "add_source_column": True},
+    )
+    assert stacked.status_code == 201
+    assert stacked.json()["row_count"] == 4
+    assert any(c["name"] == "_source_file" for c in stacked.json()["columns"])
+
+    # 2. Relational join on shared customer_id key
+    customers = b"customer_id,tier\nC1,gold\nC2,silver\nC3,bronze\n"
+    r3 = client.post("/api/v1/datasets", files={"file": ("customers.csv", customers, "text/csv")})
+    id3 = r3.json()["dataset_id"]
+    compat_j = client.post("/api/v1/datasets/compatibility", json={"dataset_ids": [id1, id3]}).json()
+    assert compat_j["recommended_mode"] == "merge"
+    assert compat_j["candidate_keys"][0]["column"] == "customer_id"
+
+    joined = client.post(
+        "/api/v1/datasets/merge",
+        json={
+            "dataset_ids": [id1, id3],
+            "output_name": "sales_enriched.csv",
+            "mode": "merge",
+            "join_key": "customer_id",
+            "join_type": "left",
+        },
+    )
+    assert joined.status_code == 201
+    assert joined.json()["row_count"] == 2
+    assert joined.json()["column_count"] == 4

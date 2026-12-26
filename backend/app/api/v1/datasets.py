@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, File, Query, UploadFile
+from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -14,6 +17,7 @@ from app.schemas.dataset import (
     TargetCheckResponse,
 )
 from app.schemas.experiment import PreparationPreviewRequest, PreparationPreviewResponse
+from app.services.merge_service import analyze_compatibility, save_combined_dataset
 from app.services.profiling_service import compute_correlation_matrix, profile_dataframe
 from app.services.upload_service import ingest_upload, read_stored_dataframe, serialize_cell
 from app.storage.local_storage import LocalStorage
@@ -187,6 +191,53 @@ def get_preparation_preview(
 ) -> PreparationPreviewResponse:
     df = read_stored_dataframe(storage, dataset_id, settings)
     return preview_preparation(df, payload)
+
+
+class CompatibilityRequest(BaseModel):
+    dataset_ids: list[str]
+
+
+class MergeDatasetsRequest(BaseModel):
+    dataset_ids: list[str]
+    output_name: str = "combined_dataset.csv"
+    mode: Literal["concat", "merge"] = "concat"
+    align: Literal["union", "intersection"] = "union"
+    add_source_column: bool = True
+    join_key: str | None = None
+    join_type: Literal["inner", "left", "outer"] = "inner"
+
+
+@router.post("/compatibility")
+def check_datasets_compatibility(
+    payload: CompatibilityRequest,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    named_dfs = [
+        (did, storage.load_dataset_metadata(did)["filename"], read_stored_dataframe(storage, did, settings))
+        for did in payload.dataset_ids
+    ]
+    return analyze_compatibility(named_dfs)
+
+
+@router.post("/merge", response_model=DatasetProfile, status_code=201)
+def merge_datasets(
+    payload: MergeDatasetsRequest,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> DatasetProfile:
+    meta, df = save_combined_dataset(
+        dataset_ids=payload.dataset_ids,
+        output_name=payload.output_name,
+        mode=payload.mode,
+        storage=storage,
+        settings=settings,
+        align=payload.align,
+        add_source_column=payload.add_source_column,
+        join_key=payload.join_key,
+        join_type=payload.join_type,
+    )
+    return profile_dataframe(meta, df)
 
 
 @router.delete("/{dataset_id}")
