@@ -187,6 +187,13 @@ with st.sidebar:
     st.markdown("### :material/query_stats: DataPilot")
     st.caption("Leakage-safe tabular AutoML workbench")
 
+    section = st.radio(
+        "Workspace",
+        NAV_ITEMS,
+        key="dp_nav",
+    )
+    st.divider()
+
     uploaded = st.file_uploader(
         "Upload CSV or XLSX",
         type=["csv", "xlsx"],
@@ -234,21 +241,6 @@ with st.sidebar:
     st.divider()
     st.caption("Limits: 25 MB · 50,000 rows · 200 cols")
 
-
-# ---------------------------------------------------------------------------
-# Always-visible horizontal navigation bar
-# ---------------------------------------------------------------------------
-section = (
-    st.segmented_control(
-        "Workspace navigation",
-        NAV_ITEMS,
-        default="Dashboard",
-        key="dp_nav",
-        label_visibility="collapsed",
-        width="stretch",
-    )
-    or "Dashboard"
-)
 
 dataset_id: str | None = st.session_state.dp_dataset_id
 active_exp_id: str | None = st.session_state.dp_experiment_id
