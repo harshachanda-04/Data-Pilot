@@ -91,6 +91,7 @@ export default function App() {
 
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [backendOffline, setBackendOffline] = useState(false)
+  const [backendError, setBackendError] = useState('')
   const [datasets, setDatasets] = useState<DatasetListItem[]>([])
   const [experiments, setExperiments] = useState<ExperimentResponse[]>([])
 
@@ -133,8 +134,10 @@ export default function App() {
       setDatasets(ds)
       setExperiments(exps)
       setBackendOffline(false)
-    } catch {
+      setBackendError('')
+    } catch (err) {
       setBackendOffline(true)
+      setBackendError(err instanceof Error ? `${err.name}: ${err.message}` : String(err))
     }
   }, [])
 
@@ -436,7 +439,11 @@ export default function App() {
           >
             <Activity size={12} style={{ color: backendOffline ? 'var(--error)' : 'var(--success)' }} />
             <span className={collapsed ? 'lg:hidden' : ''}>
-              {backendOffline ? 'api: offline' : 'api: 127.0.0.1:8010'}
+              {backendOffline
+                ? 'api: offline'
+                : API_BASE
+                  ? `api: ${API_BASE.replace(/^https?:\/\//, '')}`
+                  : 'api: 127.0.0.1:8010'}
             </span>
           </div>
 
@@ -648,6 +655,12 @@ export default function App() {
                       Could not reach <code className="font-mono-code">{API_BASE}</code>. Free Render
                       instances sleep after idle and take ~30–60s to wake up — wait a moment and
                       retry (or hard-refresh with <code className="font-mono-code">Ctrl+Shift+R</code>).
+                      {backendError && (
+                        <>
+                          {' '}
+                          <span className="font-mono-code opacity-80">({backendError})</span>
+                        </>
+                      )}
                     </>
                   ) : (
                     <>
