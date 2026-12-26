@@ -11,6 +11,8 @@ services:
         value: /tmp/datapilot-data
       - key: DATAPILOT_CORS_ORIGINS
         value: https://datapilot-ai-kohl.vercel.app,https://datapilot-ai-harsha004.vercel.app
+      - key: DATAPILOT_CORS_ORIGIN_REGEX
+        value: ^https://datapilot-[a-z0-9-]+-harsha004\.vercel\.app$
       - key: DATAPILOT_MAX_UPLOAD_MB
         value: "10"
       - key: DATAPILOT_MAX_ROWS

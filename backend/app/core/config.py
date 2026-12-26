@@ -31,6 +31,9 @@ class Settings:
             if origin.strip()
         )
     )
+    cors_origin_regex: str = field(
+        default_factory=lambda: os.getenv("DATAPILOT_CORS_ORIGIN_REGEX", "").strip()
+    )
 
     @property
     def max_upload_bytes(self) -> int:

@@ -42,7 +42,7 @@ import { ModelRegistryView } from './features/models/ModelRegistryView'
 import { PreparationView } from './features/preparation/PreparationView'
 import { ReportsView } from './features/reports/ReportsView'
 import { UploadPanel } from './features/upload/UploadPanel'
-import { api, DEFAULT_PREPROCESSING, formatBytes, formatMetric, formatRelativeDate } from './lib/api'
+import { API_BASE, api, DEFAULT_PREPROCESSING, formatBytes, formatMetric, formatRelativeDate } from './lib/api'
 import type {
   DatasetListItem,
   DatasetProfile,
@@ -641,8 +641,26 @@ export default function App() {
         >
           {backendOffline && (
             <AlertBox tone="error" title="Backend API unreachable">
-              Start the FastAPI backend inside <code className="font-mono-code">backend/</code> with{' '}
-              <code className="font-mono-code">uvicorn app.main:app --port 8010 --reload</code>, then refresh.
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  {API_BASE ? (
+                    <>
+                      Could not reach <code className="font-mono-code">{API_BASE}</code>. Free Render
+                      instances sleep after idle and take ~30–60s to wake up — wait a moment and
+                      retry (or hard-refresh with <code className="font-mono-code">Ctrl+Shift+R</code>).
+                    </>
+                  ) : (
+                    <>
+                      Start the FastAPI backend inside <code className="font-mono-code">backend/</code>{' '}
+                      with <code className="font-mono-code">uvicorn app.main:app --port 8010 --reload</code>,
+                      then refresh.
+                    </>
+                  )}
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => void refreshLists()}>
+                  Retry
+                </Button>
+              </div>
             </AlertBox>
           )}
 
