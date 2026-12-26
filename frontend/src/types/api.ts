@@ -1,0 +1,335 @@
+export type InferredType = 'numeric' | 'categorical' | 'boolean' | 'datetime' | 'text'
+export type TaskType = 'classification' | 'regression'
+export type EventStatus = 'proposed' | 'applied' | 'skipped' | 'failed'
+export type ExperimentStatus =
+  | 'CREATED'
+  | 'VALIDATING'
+  | 'PROFILING'
+  | 'READY'
+  | 'RUNNING'
+  | 'SELECTING'
+  | 'FINAL_EVALUATION'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+
+export interface HealthResponse {
+  status: string
+  service: string
+  limits: {
+    max_upload_mb: number
+    max_rows: number
+    max_cols: number
+    default_budget_seconds: number
+  }
+}
+
+export interface NumericStats {
+  min: number | null
+  p25: number | null
+  median: number | null
+  mean: number | null
+  p75: number | null
+  max: number | null
+  std: number | null
+}
+
+export interface ValueCount {
+  value: string
+  count: number
+}
+
+export interface HistogramBin {
+  label: string
+  low: number
+  high: number
+  count: number
+}
+
+export interface DataWarning {
+  code: string
+  severity: 'info' | 'warning' | 'error'
+  column?: string | null
+  message: string
+}
+
+export interface ColumnProfile {
+  name: string
+  dtype: string
+  inferred_type: InferredType
+  missing_count: number
+  missing_percent: number
+  unique_count: number
+  non_null_count: number
+  sample_values: string[]
+  numeric_stats: NumericStats | null
+  top_values: ValueCount[]
+  histogram: HistogramBin[]
+  warnings: string[]
+}
+
+export interface DatasetProfile {
+  dataset_id: string
+  filename: string
+  extension: string
+  size_bytes: number
+  content_fingerprint: string
+  created_at: string
+  row_count: number
+  column_count: number
+  memory_bytes: number
+  missing_cells: number
+  missing_percent: number
+  duplicate_row_count: number
+  columns: ColumnProfile[]
+  warnings: DataWarning[]
+}
+
+export interface DatasetListItem {
+  dataset_id: string
+  filename: string
+  extension: string
+  size_bytes: number
+  content_fingerprint: string
+  created_at: string
+  row_count: number
+  column_count: number
+  memory_bytes: number
+  missing_cells: number
+  duplicate_row_count: number
+}
+
+export interface PreviewResponse {
+  dataset_id: string
+  columns: string[]
+  rows: Record<string, unknown>[]
+  total_rows: number
+  offset: number
+  limit: number
+}
+
+export interface CorrelationResponse {
+  columns: string[]
+  matrix: (number | null)[][]
+  strong_pairs: { col_a: string; col_b: string; r: number }[]
+}
+
+export interface PredictResponse {
+  experiment_id: string
+  task_type: TaskType
+  target_column: string
+  prediction: string | number
+  probabilities: { label: string; probability: number }[]
+  selected_model_name: string | null
+}
+
+export interface NotebookCell {
+  cell_type: 'markdown' | 'code'
+  source: string[]
+}
+
+export interface NotebookResponse {
+  experiment_id: string
+  filename: string
+  dataset_filename: string
+  target_column: string
+  selected_model_name: string | null
+  notebook: {
+    nbformat: number
+    nbformat_minor: number
+    cells: NotebookCell[]
+  }
+}
+
+export interface MetricOption {
+  key: string
+  label: string
+  description: string
+}
+
+export interface TargetCheckResponse {
+  target_column: string
+  suggested_task: TaskType
+  confidence: 'high' | 'medium' | 'low'
+  needs_confirmation: boolean
+  reason: string
+  recommended_metric: string
+  available_metrics: MetricOption[]
+  target_missing_count: number
+  target_unique_count: number
+  class_distribution: ValueCount[]
+  warnings: DataWarning[]
+  leakage_candidates: string[]
+  recommended_cv_folds: number
+  can_train: boolean
+  blocking_reason: string | null
+}
+
+export interface ColumnPrepOverride {
+  numeric_impute?: 'median' | 'mean' | 'most_frequent' | 'none' | null
+  categorical_impute?: 'most_frequent' | 'constant' | null
+  numeric_scaling?: 'standard' | 'minmax' | 'none' | null
+  categorical_encoding?: 'onehot' | 'ordinal' | null
+}
+
+export interface PreprocessingOptions {
+  numeric_impute: 'median' | 'mean' | 'most_frequent' | 'none'
+  numeric_scaling: 'standard' | 'minmax' | 'none'
+  categorical_impute: 'most_frequent' | 'constant'
+  categorical_constant_fill: string
+  categorical_encoding: 'onehot' | 'ordinal'
+  outlier_strategy: 'none' | 'clip_iqr'
+  outlier_iqr_factor: number
+  drop_duplicates: boolean
+  column_overrides: Record<string, ColumnPrepOverride>
+}
+
+export interface PreparationColumnDelta {
+  column: string
+  role: 'feature' | 'target' | 'excluded'
+  inferred_type: string
+  missing_before: number
+  missing_after: number
+  steps: string[]
+  status: EventStatus
+}
+
+export interface PreparationPreviewResponse {
+  rows_before: number
+  rows_after: number
+  duplicates_removed: number
+  missing_cells_before: number
+  missing_cells_after: number
+  included_feature_count: number
+  excluded_feature_count: number
+  columns: PreparationColumnDelta[]
+  preview_rows_before: Record<string, unknown>[]
+  preview_rows_after: Record<string, unknown>[]
+  explanation_events: { title: string; status: EventStatus; detail: string }[]
+}
+
+export interface ModelCatalogItem {
+  key: string
+  display_name: string
+  task_type: TaskType
+  description: string
+  is_baseline: boolean
+  available?: boolean
+  requires_package?: string | null
+}
+
+export interface ExperimentConfig {
+  dataset_id: string
+  target_column: string
+  task_type: TaskType
+  included_features: string[] | null
+  excluded_features: string[]
+  primary_metric: string
+  test_size: number
+  cv_folds: number
+  random_seed: number
+  preprocessing_options: PreprocessingOptions
+  candidate_models: string[]
+  compute_budget_seconds: number
+  mode: 'guided' | 'custom'
+}
+
+export interface MetricValue {
+  value: number | null
+  std: number | null
+  unavailable_reason: string | null
+}
+
+export interface ModelResult {
+  model_key: string
+  display_name: string
+  is_baseline: boolean
+  status: 'completed' | 'failed' | 'skipped'
+  selected: boolean
+  validation_metrics: Record<string, MetricValue>
+  holdout_metrics: Record<string, MetricValue>
+  fit_duration_ms: number
+  parameters: Record<string, unknown>
+  warnings: string[]
+  failure_reason: string | null
+}
+
+export interface ConfusionMatrixData {
+  labels: string[]
+  matrix: number[][]
+}
+
+export interface RegressionDiagnostic {
+  actual: number[]
+  predicted: number[]
+  residuals: number[]
+}
+
+export interface FeatureImportanceItem {
+  feature: string
+  importance: number
+  method: string
+}
+
+export interface ArtifactInfo {
+  artifact_id: string
+  experiment_id: string
+  kind: 'cleaned_dataset' | 'pipeline' | 'manifest' | 'report'
+  filename: string
+  media_type: string
+  size_bytes: number
+  description: string
+  warning: string | null
+  created_at: string
+}
+
+export interface OperationEvent {
+  event_id: string
+  experiment_id: string
+  sequence: number
+  operation_key: string
+  title: string
+  status: EventStatus
+  columns: string[]
+  input_summary: Record<string, unknown>
+  parameters: Record<string, unknown>
+  output_summary: Record<string, unknown>
+  reason: string
+  explanation_key: string
+  rendered_explanation: string
+  started_at: string
+  duration_ms: number
+  warnings: string[]
+}
+
+export interface ExperimentResponse {
+  experiment_id: string
+  dataset_id: string
+  dataset_filename: string
+  dataset_fingerprint: string
+  status: ExperimentStatus
+  stage_label: string
+  current_model: string | null
+  config: ExperimentConfig
+  selected_model_key: string | null
+  selected_model_name: string | null
+  primary_metric: string
+  validation_strategy: string | null
+  train_row_count: number | null
+  holdout_row_count: number | null
+  dropped_target_missing_rows: number
+  dropped_duplicate_rows: number
+  created_at: string
+  started_at: string | null
+  completed_at: string | null
+  elapsed_ms: number
+  warnings: string[]
+  error_message: string | null
+  models: ModelResult[]
+  confusion_matrix: ConfusionMatrixData | null
+  regression_diagnostic: RegressionDiagnostic | null
+  feature_importances: FeatureImportanceItem[]
+  artifacts: ArtifactInfo[]
+  package_versions: Record<string, string>
+  event_count: number
+}

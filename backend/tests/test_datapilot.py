@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+from sklearn.metrics import r2_score, root_mean_squared_error
+
+from app.core.config import Settings
+from app.main import create_app
+from app.ml.experiment_runner import ExperimentManager
+from app.ml.task_detection import detect_task
+from app.schemas.experiment import ExperimentConfig, PreprocessingOptions
+from app.services.upload_service import ingest_upload
+from app.storage.local_storage import LocalStorage, neutralize_csv_cell
+
+
+@pytest.fixture()
+def test_settings(tmp_path: Path) -> Settings:
+    return Settings(
+        data_dir=tmp_path / "data",
+        sample_data_dir=Path(__file__).resolve().parents[2] / "sample_data",
+        max_upload_mb=1,
+        max_rows=5000,
+        max_cols=50,
+    )
+
+
+@pytest.fixture()
+def client(test_settings: Settings) -> TestClient:
+    return TestClient(create_app(test_settings))
+
+
+def test_health_endpoint(client: TestClient) -> None:
+    res = client.get("/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["limits"]["max_upload_mb"] == 1
+
+
+def test_upload_validation_rejects_bad_files(client: TestClient) -> None:
+    # Unsupported extension
+    res = client.post(
+        "/api/v1/datasets",
+        files={"file": ("malware.pkl", b"\x80\x04\x95\x00", "application/octet-stream")},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "unsupported_format"
+
+    # Empty CSV
+    res = client.post("/api/v1/datasets", files={"file": ("empty.csv", b"", "text/csv")})
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "empty_file"
+
+    # Spoofed XLSX (wrong magic bytes)
+    res = client.post(
+        "/api/v1/datasets",
+        files={"file": ("fake.xlsx", b"not a zip archive", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "invalid_xlsx"
+
+    # Binary bytes disguised as CSV
+    res = client.post(
+        "/api/v1/datasets",
+        files={"file": ("evil.csv", b"\x80\x04\x00\x00pickle", "text/csv")},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "invalid_csv"
+
+    # Oversized file (>1 MB limit)
+    big_csv = b"a,b\n" + (b"1,2\n" * 300_000)
+    res = client.post("/api/v1/datasets", files={"file": ("big.csv", big_csv, "text/csv")})
+    assert res.status_code == 413
+    assert res.json()["error"]["code"] == "file_too_large"
+
+
+def test_xlsx_upload_and_path_traversal_sanitization(client: TestClient) -> None:
+    df = pd.DataFrame({"x": [1, 2, 3, 4], "cat": ["a", "b", "a", "b"], "y": [0, 1, 0, 1]})
+    buf = io.BytesIO()
+    df.to_excel(buf, index=False, engine="openpyxl")
+    buf.seek(0)
+    res = client.post(
+        "/api/v1/datasets",
+        files={"file": ("../../secret/data.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert res.status_code == 201
+    profile = res.json()
+    assert ".." not in profile["filename"]
+    assert "/" not in profile["filename"]
+    assert profile["row_count"] == 4
+    assert profile["column_count"] == 3
+
+
+def test_csv_formula_neutralization() -> None:
+    assert neutralize_csv_cell("=CMD|' /C calc'!A0") == "'=CMD|' /C calc'!A0"
+    assert neutralize_csv_cell("+SUM(A1:A2)") == "'+SUM(A1:A2)"
+    assert neutralize_csv_cell("-100") == "'-100"
+    assert neutralize_csv_cell("@foo") == "'@foo"
+    assert neutralize_csv_cell("normal text") == "normal text"
+    assert neutralize_csv_cell(42) == 42
+
+
+def test_task_detection_edge_cases() -> None:
+    # Constant target blocked
+    df_const = pd.DataFrame({"x": range(20), "y": [1] * 20})
+    res = detect_task(df_const, "y")
+    assert res.can_train is False
+
+    # Leakage detection on regression
+    df_leak = pd.DataFrame({"x": np.arange(30, dtype=float), "y": np.arange(30, dtype=float) * 2.0})
+    res_leak = detect_task(df_leak, "y")
+    assert res_leak.suggested_task == "regression"
+    assert "x" in res_leak.leakage_candidates
+
+    # Zero target disables MAPE warning
+    df_zero = pd.DataFrame({"x": np.arange(30, dtype=float), "y": np.linspace(0, 100, 30)})
+    res_zero = detect_task(df_zero, "y")
+    assert any(w.code == "zero_target_mape" for w in res_zero.warnings)
+
+
+def test_classification_end_to_end_and_exported_pipeline(test_settings: Settings) -> None:
+    storage = LocalStorage(test_settings.data_dir)
+    manager = ExperimentManager(storage, test_settings)
+    sample_path = test_settings.sample_data_dir / "classification_sample.csv"
+    meta, df = ingest_upload(
+        filename="classification_sample.csv",
+        content=sample_path.read_bytes(),
+        storage=storage,
+        settings=test_settings,
+    )
+
+    cfg = ExperimentConfig(
+        dataset_id=meta["dataset_id"],
+        target_column="churned",
+        task_type="classification",
+        excluded_features=["customer_id", "region"],
+        primary_metric="f1",
+        test_size=0.2,
+        cv_folds=3,
+        random_seed=42,
+        preprocessing_options=PreprocessingOptions(
+            numeric_impute="median",
+            numeric_scaling="standard",
+            categorical_impute="most_frequent",
+            categorical_encoding="onehot",
+            outlier_strategy="clip_iqr",
+            drop_duplicates=True,
+        ),
+    )
+    exp = manager.create_and_start(cfg, synchronous=True)
+    assert exp.status == "COMPLETED", exp.error_message
+    assert len([m for m in exp.models if m.status == "completed"]) >= 4
+    assert exp.selected_model_key is not None
+    assert exp.confusion_matrix is not None
+    assert exp.dropped_duplicate_rows == 2
+
+    # Check explanation integrity: every numeric imputation event matches recorded parameters
+    events = manager.get_events(exp.experiment_id)
+    imp_events = [e for e in events if e.operation_key == "numeric_imputation"]
+    assert imp_events
+    assert "median" in imp_events[0].rendered_explanation.lower()
+
+    # Load exported pipeline and run inference on raw rows including an UNSEEN category + NaN!
+    pipe_artifact = next(a for a in exp.artifacts if a.kind == "pipeline")
+    pipe_idx = storage.load_artifact_index(pipe_artifact.artifact_id)
+    pipeline = joblib.load(pipe_idx["path"])
+    raw_new = df.drop(columns=["churned", "customer_id", "region"]).head(5).copy()
+    raw_new.loc[0, "payment_method"] = "brand_new_crypto_method"
+    raw_new.loc[1, "tenure_months"] = np.nan
+    preds = pipeline.predict(raw_new)
+    assert len(preds) == 5
+    assert set(preds).issubset({"yes", "no"})
+
+    # Reproducibility check: same config + seed produces equivalent CV score
+    exp2 = manager.create_and_start(cfg, synchronous=True)
+    m1 = next(m for m in exp.models if m.model_key == "logistic_regression")
+    m2 = next(m for m in exp2.models if m.model_key == "logistic_regression")
+    assert abs(m1.validation_metrics["f1"].value - m2.validation_metrics["f1"].value) < 1e-6
+
+
+def test_regression_end_to_end_and_metric_sanity(test_settings: Settings) -> None:
+    storage = LocalStorage(test_settings.data_dir)
+    manager = ExperimentManager(storage, test_settings)
+    sample_path = test_settings.sample_data_dir / "regression_sample.csv"
+    meta, df = ingest_upload(
+        filename="regression_sample.csv",
+        content=sample_path.read_bytes(),
+        storage=storage,
+        settings=test_settings,
+    )
+
+    cfg = ExperimentConfig(
+        dataset_id=meta["dataset_id"],
+        target_column="sale_price",
+        task_type="regression",
+        excluded_features=["listing_id"],
+        primary_metric="rmse",
+        test_size=0.2,
+        cv_folds=3,
+        random_seed=7,
+    )
+    exp = manager.create_and_start(cfg, synchronous=True)
+    assert exp.status == "COMPLETED", exp.error_message
+    assert len([m for m in exp.models if m.status == "completed"]) >= 4
+    assert exp.regression_diagnostic is not None
+    winner = next(m for m in exp.models if m.selected)
+    assert winner.holdout_metrics["r2"].value is not None
+    assert winner.holdout_metrics["r2"].value > 0.7
+
+    # Verify reported holdout RMSE/R2 match direct scikit-learn computation
+    diag = exp.regression_diagnostic
+    assert abs(winner.holdout_metrics["rmse"].value - root_mean_squared_error(diag.actual, diag.predicted)) < 1e-2
+    assert abs(winner.holdout_metrics["r2"].value - r2_score(diag.actual, diag.predicted)) < 1e-3
+    assert len(exp.feature_importances) > 0
+
+
+def test_correlations_live_predict_and_delete_experiment(client: TestClient) -> None:
+    ds = client.post("/api/v1/datasets/sample/classification")
+    assert ds.status_code == 201
+    did = ds.json()["dataset_id"]
+
+    corr = client.get(f"/api/v1/datasets/{did}/correlations")
+    assert corr.status_code == 200
+    body = corr.json()
+    assert "tenure_months" in body["columns"]
+    assert len(body["matrix"]) == len(body["columns"])
+
+    exp_res = client.post(
+        "/api/v1/experiments",
+        json={
+            "dataset_id": did,
+            "target_column": "churned",
+            "task_type": "classification",
+            "excluded_features": ["customer_id", "region"],
+            "primary_metric": "f1",
+            "test_size": 0.2,
+            "cv_folds": 3,
+            "random_seed": 42,
+            "candidate_models": ["logistic_regression"],
+        },
+    )
+    assert exp_res.status_code == 201
+    eid = exp_res.json()["experiment_id"]
+
+    import time
+    for _ in range(40):
+        st = client.get(f"/api/v1/experiments/{eid}").json()
+        if st["status"] in ("COMPLETED", "FAILED", "CANCELLED"):
+            break
+        time.sleep(0.15)
+    assert st["status"] == "COMPLETED"
+
+    # String numeric, blank (triggers median imputation), and brand new unseen category
+    pred = client.post(
+        f"/api/v1/experiments/{eid}/predict",
+        json={
+            "row": {
+                "tenure_months": "12",
+                "monthly_charges": "",
+                "total_charges": "900",
+                "support_tickets": "3",
+                "contract_type": "month-to-month",
+                "payment_method": "brand_new_wallet",
+                "internet_service": "fiber",
+                "paperless_billing": "yes",
+            }
+        },
+    )
+    assert pred.status_code == 200, pred.text
+    pbody = pred.json()
+    assert pbody["prediction"] in ("yes", "no")
+    assert len(pbody["probabilities"]) == 2
+    assert abs(sum(p["probability"] for p in pbody["probabilities"]) - 1.0) < 0.01
+
+    nb_res = client.get(f"/api/v1/experiments/{eid}/notebook")
+    assert nb_res.status_code == 200
+    nb = nb_res.json()["notebook"]
+    assert nb["nbformat"] == 4
+    code_cells = [c for c in nb["cells"] if c["cell_type"] == "code"]
+    assert len(code_cells) >= 7
+    assert any("!pip install" in "".join(c["source"]) for c in code_cells)
+    # Every non-magic code cell must be syntactically valid Python
+    for cell in code_cells:
+        src = "".join(cell["source"])
+        if "!pip install" in src:
+            continue
+        compile(src, "<notebook-cell>", "exec")
+
+    nb_dl = client.get(f"/api/v1/experiments/{eid}/notebook/download")
+    assert nb_dl.status_code == 200
+    assert "application/x-ipynb+json" in nb_dl.headers["content-type"]
+    assert ".ipynb" in nb_dl.headers["content-disposition"]
+
+    deleted = client.delete(f"/api/v1/experiments/{eid}")
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+    assert client.get(f"/api/v1/experiments/{eid}").status_code == 404

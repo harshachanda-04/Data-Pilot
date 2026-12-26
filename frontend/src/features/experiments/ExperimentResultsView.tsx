@@ -1,0 +1,557 @@
+import React, { useMemo, useState } from 'react'
+import { Ban, CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react'
+import { PlotlyChart } from '../../components/PlotlyChart'
+import { AlertBox, Badge, Button, Panel, SectionHeader, StatCard } from '../../components/ui'
+import { formatMetric } from '../../lib/api'
+import { ExplanationTimeline } from '../explanations/ExplanationTimeline'
+import { ExportsView } from '../exports/ExportsView'
+import { NotebookView } from './NotebookView'
+import { PredictPanel } from './PredictPanel'
+import type { ExperimentResponse, OperationEvent } from '../../types/api'
+
+interface ExperimentResultsViewProps {
+  experiment: ExperimentResponse
+  events: OperationEvent[]
+  dark: boolean
+  onCancel: () => void
+  onRerun: () => void
+}
+
+const STAGES = [
+  { key: 'VALIDATING', label: 'Validating' },
+  { key: 'RUNNING', label: 'Cross-validation' },
+  { key: 'SELECTING', label: 'Model selection' },
+  { key: 'FINAL_EVALUATION', label: 'Holdout evaluation' },
+  { key: 'COMPLETED', label: 'Completed' },
+]
+
+function stageIndex(status: ExperimentResponse['status']): number {
+  const idx = STAGES.findIndex((s) => s.key === status)
+  return idx >= 0 ? idx : 0
+}
+
+export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
+  experiment,
+  events,
+  dark,
+  onCancel,
+  onRerun,
+}) => {
+  const [tab, setTab] = useState<'results' | 'predict' | 'notebook' | 'explanations' | 'exports'>('results')
+  const [expandedModel, setExpandedModel] = useState<string | null>(null)
+
+  const isRunning = !['COMPLETED', 'FAILED', 'CANCELLED'].includes(experiment.status)
+  const winner = experiment.models.find((m) => m.selected)
+  const secondaryKeys = useMemo(() => {
+    if (experiment.config.task_type === 'classification') {
+      return ['f1', 'accuracy', 'balanced_accuracy', 'roc_auc'].filter(
+        (k) => k !== experiment.primary_metric,
+      )
+    }
+    return ['rmse', 'mae', 'r2', 'mape'].filter((k) => k !== experiment.primary_metric)
+  }, [experiment.config.task_type, experiment.primary_metric])
+
+  const leaderboardChart = useMemo(() => {
+    const done = experiment.models.filter(
+      (m) => m.status === 'completed' && m.validation_metrics[experiment.primary_metric]?.value !== null,
+    )
+    if (done.length === 0) return null
+    const rev = [...done].reverse()
+    const accent = dark ? '#3b82f6' : '#2563eb'
+    const neutral = dark ? '#3f3f46' : '#a1a1aa'
+    return {
+      data: [
+        {
+          type: 'bar',
+          orientation: 'h',
+          y: rev.map((m) => m.display_name),
+          x: rev.map((m) => m.validation_metrics[experiment.primary_metric]?.value ?? 0),
+          error_x: {
+            type: 'data',
+            array: rev.map((m) => m.validation_metrics[experiment.primary_metric]?.std ?? 0),
+            visible: true,
+            color: dark ? '#cbd5e1' : '#374151',
+          },
+          marker: { color: rev.map((m) => (m.selected ? accent : neutral)) },
+          hovertemplate: '%{y}<br>CV ' + experiment.primary_metric + ': %{x:.4f}<extra></extra>',
+        },
+      ],
+      layout: {
+        title: { text: `Cross-validation ${experiment.primary_metric} (mean ± std)`, font: { size: 13 } },
+        margin: { l: 190, r: 24, t: 36, b: 40 },
+        xaxis: { title: experiment.primary_metric },
+      },
+    }
+  }, [experiment.models, experiment.primary_metric, dark])
+
+  const confusionChart = useMemo(() => {
+    const cm = experiment.confusion_matrix
+    if (!cm) return null
+    return {
+      data: [
+        {
+          type: 'heatmap',
+          z: cm.matrix,
+          x: cm.labels.map((l) => `Pred: ${l}`),
+          y: cm.labels.map((l) => `True: ${l}`),
+          colorscale: dark
+            ? [
+                [0, '#18181b'],
+                [1, '#3b82f6'],
+              ]
+            : [
+                [0, '#eff6ff'],
+                [1, '#2563eb'],
+              ],
+          showscale: false,
+          text: cm.matrix.map((row) => row.map((v) => String(v))),
+          texttemplate: '%{text}',
+          textfont: { size: 13 },
+        },
+      ],
+      layout: {
+        title: { text: 'Holdout confusion matrix', font: { size: 13 } },
+        margin: { l: 90, r: 20, t: 36, b: 56 },
+        yaxis: { autorange: 'reversed' },
+      },
+    }
+  }, [experiment.confusion_matrix, dark])
+
+  const regressionCharts = useMemo(() => {
+    const diag = experiment.regression_diagnostic
+    if (!diag) return null
+    const minVal = Math.min(...diag.actual, ...diag.predicted)
+    const maxVal = Math.max(...diag.actual, ...diag.predicted)
+    return {
+      actualVsPred: {
+        data: [
+          {
+            type: 'scatter',
+            mode: 'markers',
+            x: diag.actual,
+            y: diag.predicted,
+            marker: { color: dark ? '#3b82f6' : '#2563eb', size: 6, opacity: 0.78 },
+            name: 'Holdout rows',
+          },
+          {
+            type: 'scatter',
+            mode: 'lines',
+            x: [minVal, maxVal],
+            y: [minVal, maxVal],
+            line: { color: dark ? '#94a3b8' : '#6b7280', dash: 'dash', width: 1.5 },
+            name: 'Ideal',
+          },
+        ],
+        layout: {
+          title: { text: 'Actual vs predicted (holdout)', font: { size: 13 } },
+          xaxis: { title: 'Actual' },
+          yaxis: { title: 'Predicted' },
+          showlegend: false,
+        },
+      },
+      residuals: {
+        data: [
+          {
+            type: 'scatter',
+            mode: 'markers',
+            x: diag.predicted,
+            y: diag.residuals,
+            marker: { color: dark ? '#fbbf24' : '#b45309', size: 6, opacity: 0.7 },
+          },
+          {
+            type: 'scatter',
+            mode: 'lines',
+            x: [minVal, maxVal],
+            y: [0, 0],
+            line: { color: dark ? '#94a3b8' : '#6b7280', dash: 'dash', width: 1.5 },
+          },
+        ],
+        layout: {
+          title: { text: 'Residuals vs predicted', font: { size: 13 } },
+          xaxis: { title: 'Predicted' },
+          yaxis: { title: 'Residual (actual − pred)' },
+          showlegend: false,
+        },
+      },
+    }
+  }, [experiment.regression_diagnostic, dark])
+
+  const importanceChart = useMemo(() => {
+    if (!experiment.feature_importances.length) return null
+    const items = [...experiment.feature_importances].slice(0, 12).reverse()
+    return {
+      data: [
+        {
+          type: 'bar',
+          orientation: 'h',
+          x: items.map((i) => i.importance),
+          y: items.map((i) => i.feature),
+          marker: { color: dark ? '#3b82f6' : '#2563eb' },
+        },
+      ],
+      layout: {
+        title: { text: 'Permutation feature importance (holdout)', font: { size: 13 } },
+        margin: { l: 150, r: 20, t: 36, b: 38 },
+        xaxis: { title: 'Mean score drop when shuffled' },
+      },
+    }
+  }, [experiment.feature_importances, dark])
+
+  const activeStage = stageIndex(experiment.status)
+
+  return (
+    <div className="space-y-5">
+      <SectionHeader
+        title={`Experiment ${experiment.experiment_id}`}
+        subtitle={`${experiment.dataset_filename} · target: ${experiment.config.target_column} · ${experiment.config.task_type} · seed ${experiment.config.random_seed}`}
+        action={
+          <div className="flex items-center gap-2">
+            {isRunning ? (
+              <Button size="sm" variant="danger" onClick={onCancel}>
+                <Ban size={14} /> Cancel
+              </Button>
+            ) : (
+              <Button size="sm" variant="secondary" onClick={onRerun}>
+                <RefreshCw size={14} /> Configure new run
+              </Button>
+            )}
+          </div>
+        }
+      />
+
+      {/* Named stage bar (no fake percentages!) */}
+      <Panel className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2 text-[13.5px] font-semibold" style={{ color: 'var(--text)' }}>
+            {isRunning && <Loader2 size={16} className="animate-spin" style={{ color: 'var(--accent)' }} />}
+            {experiment.status === 'COMPLETED' && <CheckCircle2 size={16} style={{ color: 'var(--success)' }} />}
+            {experiment.status === 'FAILED' && <XCircle size={16} style={{ color: 'var(--error)' }} />}
+            {experiment.status === 'CANCELLED' && <Ban size={16} style={{ color: 'var(--warning)' }} />}
+            <span>{experiment.stage_label}</span>
+          </div>
+          <div className="flex items-center gap-2 text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            <Clock size={13} />
+            {experiment.elapsed_ms > 0 ? `${(experiment.elapsed_ms / 1000).toFixed(1)} s` : 'running…'}
+            <Badge
+              tone={
+                experiment.status === 'COMPLETED'
+                  ? 'success'
+                  : experiment.status === 'FAILED'
+                    ? 'error'
+                    : experiment.status === 'CANCELLED'
+                      ? 'warning'
+                      : 'accent'
+              }
+            >
+              {experiment.status}
+            </Badge>
+          </div>
+        </div>
+        {isRunning && (
+          <div
+            className="h-1 rounded-full overflow-hidden mb-3"
+            style={{ backgroundColor: 'var(--border)' }}
+          >
+            <div className="h-full w-1/3 animate-indeterminate" style={{ backgroundColor: 'var(--accent)' }} />
+          </div>
+        )}
+        <div className="grid grid-cols-5 gap-2">
+          {STAGES.map((s, idx) => {
+            const done = experiment.status === 'COMPLETED' || idx < activeStage
+            const current = isRunning && idx === activeStage
+            return (
+              <div key={s.key} className="space-y-1">
+                <div
+                  className="h-1.5 rounded-full"
+                  style={{
+                    backgroundColor: done
+                      ? 'var(--success)'
+                      : current
+                        ? 'var(--accent)'
+                        : 'var(--border)',
+                  }}
+                />
+                <div
+                  className="text-[11px] font-medium truncate"
+                  style={{ color: done || current ? 'var(--text)' : 'var(--text-muted)' }}
+                >
+                  {s.label}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+        {experiment.current_model && (
+          <div className="text-[12px] mt-2" style={{ color: 'var(--text-secondary)' }}>
+            Active model: <span className="font-medium">{experiment.current_model}</span>
+          </div>
+        )}
+      </Panel>
+
+      {experiment.error_message && (
+        <AlertBox tone="error" title="Experiment failed">
+          {experiment.error_message}
+        </AlertBox>
+      )}
+
+      {experiment.warnings.length > 0 && (
+        <AlertBox tone="warning" title="Validation notes">
+          <ul className="list-disc pl-4 space-y-0.5 text-[12.5px]">
+            {experiment.warnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </AlertBox>
+      )}
+
+      {/* Workspace sub-tabs */}
+      <div className="flex flex-wrap gap-1 border-b" style={{ borderColor: 'var(--border)' }}>
+        {[
+          { key: 'results', label: `Results & leaderboard (${experiment.models.length})` },
+          ...(experiment.status === 'COMPLETED' ? [{ key: 'predict', label: 'Try prediction' }] : []),
+          ...(experiment.status === 'COMPLETED' ? [{ key: 'notebook', label: 'Notebook & commands' }] : []),
+          { key: 'explanations', label: `Explanations (${events.length})` },
+          { key: 'exports', label: `Exports (${experiment.artifacts.length})` },
+        ].map((item) => (
+          <button
+            key={item.key}
+            onClick={() => setTab(item.key as typeof tab)}
+            className="px-3.5 py-2 text-[13px] font-medium border-b-2 -mb-px cursor-pointer"
+            style={{
+              borderColor: tab === item.key ? 'var(--accent)' : 'transparent',
+              color: tab === item.key ? 'var(--accent)' : 'var(--text-secondary)',
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'results' && (
+        <div className="space-y-5">
+          {experiment.status === 'COMPLETED' && winner && (
+            <>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <StatCard
+                  label="Selected candidate (CV)"
+                  value={winner.display_name}
+                  detail="Best observed under CV metric"
+                />
+                <StatCard
+                  label={`CV ${experiment.primary_metric}`}
+                  value={formatMetric(winner.validation_metrics[experiment.primary_metric]?.value)}
+                  detail={`± ${formatMetric(winner.validation_metrics[experiment.primary_metric]?.std)} · ${experiment.validation_strategy ?? ''}`}
+                />
+                <StatCard
+                  label={`Holdout ${experiment.primary_metric}`}
+                  value={formatMetric(winner.holdout_metrics[experiment.primary_metric]?.value)}
+                  detail={`${experiment.holdout_row_count ?? 0} untouched test rows`}
+                />
+                <StatCard
+                  label="Train / Holdout rows"
+                  value={`${experiment.train_row_count ?? 0} / ${experiment.holdout_row_count ?? 0}`}
+                  detail={`Seed ${experiment.config.random_seed}`}
+                />
+              </div>
+
+              <AlertBox tone="info">
+                <strong>Honest evaluation note:</strong> {winner.display_name} is the best observed candidate under{' '}
+                <span className="font-mono-code">{experiment.primary_metric}</span> with{' '}
+                {experiment.validation_strategy}. Holdout scores were computed once after selection and do not guarantee future real-world accuracy.
+              </AlertBox>
+            </>
+          )}
+
+          {/* Leaderboard table */}
+          <Panel className="overflow-hidden">
+            <div className="px-4 py-3 border-b" style={{ borderColor: 'var(--border)' }}>
+              <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+                Model leaderboard
+              </h3>
+              <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                Cross-validation metrics (used for selection) are kept separate from holdout metrics (reported only for the selected model).
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[12.5px] tabular-nums">
+                <thead>
+                  <tr style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <th className="px-4 py-2.5 border-b font-medium" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>Model</th>
+                    <th className="px-3 py-2.5 border-b font-medium" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>Status</th>
+                    <th className="px-3 py-2.5 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}>
+                      CV {experiment.primary_metric}
+                    </th>
+                    {secondaryKeys.slice(0, 2).map((k) => (
+                      <th key={k} className="px-3 py-2.5 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                        CV {k}
+                      </th>
+                    ))}
+                    <th className="px-3 py-2.5 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                      Holdout {experiment.primary_metric}
+                    </th>
+                    <th className="px-3 py-2.5 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                      Fit time
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {experiment.models.length === 0 ? (
+                    <tr>
+                      <td className="px-4 py-6 text-center" colSpan={7} style={{ color: 'var(--text-muted)' }}>
+                        Waiting for candidate models to finish cross-validation…
+                      </td>
+                    </tr>
+                  ) : (
+                    experiment.models.map((m) => {
+                      const open = expandedModel === m.model_key
+                      const cvPrim = m.validation_metrics[experiment.primary_metric]
+                      const holdPrim = m.holdout_metrics[experiment.primary_metric]
+                      return (
+                        <React.Fragment key={m.model_key}>
+                          <tr
+                            onClick={() => setExpandedModel(open ? null : m.model_key)}
+                            className="dp-row-hover border-b cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border)',
+                              backgroundColor: m.selected ? 'var(--accent-soft)' : 'transparent',
+                            }}
+                          >
+                            <td className="px-4 py-2.5 font-medium" style={{ color: 'var(--text)' }}>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{m.display_name}</span>
+                                {m.selected && <Badge tone="accent">selected</Badge>}
+                                {m.is_baseline && <Badge tone="neutral">baseline</Badge>}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <Badge
+                                tone={
+                                  m.status === 'completed'
+                                    ? 'success'
+                                    : m.status === 'failed'
+                                      ? 'error'
+                                      : 'warning'
+                                }
+                              >
+                                {m.status}
+                              </Badge>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-semibold" style={{ color: 'var(--text)' }}>
+                              {cvPrim?.value !== null && cvPrim?.value !== undefined
+                                ? `${formatMetric(cvPrim.value)} ± ${formatMetric(cvPrim.std, 3)}`
+                                : 'n/a'}
+                            </td>
+                            {secondaryKeys.slice(0, 2).map((k) => {
+                              const mv = m.validation_metrics[k]
+                              return (
+                                <td key={k} className="px-3 py-2.5 text-right" style={{ color: 'var(--text-secondary)' }} title={mv?.unavailable_reason ?? undefined}>
+                                  {mv?.value !== null && mv?.value !== undefined ? formatMetric(mv.value) : 'n/a'}
+                                </td>
+                              )
+                            })}
+                            <td className="px-3 py-2.5 text-right font-medium" style={{ color: 'var(--text)' }}>
+                              {m.selected ? formatMetric(holdPrim?.value) : '—'}
+                            </td>
+                            <td className="px-3 py-2.5 text-right" style={{ color: 'var(--text-muted)' }}>
+                              {m.fit_duration_ms > 0 ? `${(m.fit_duration_ms / 1000).toFixed(2)} s` : '—'}
+                            </td>
+                          </tr>
+                          {open && (
+                            <tr style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                              <td colSpan={7} className="px-4 py-3 text-[12px] border-b" style={{ borderColor: 'var(--border)' }}>
+                                {m.failure_reason ? (
+                                  <div style={{ color: 'var(--error)' }}>Failure reason: {m.failure_reason}</div>
+                                ) : (
+                                  <div className="space-y-1.5">
+                                    <div className="font-semibold" style={{ color: 'var(--text)' }}>
+                                      Model parameters
+                                    </div>
+                                    <pre className="font-mono-code m-0 overflow-x-auto" style={{ color: 'var(--text-secondary)' }}>
+                                      {JSON.stringify(m.parameters, null, 2)}
+                                    </pre>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+
+          {/* Diagnostic charts */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {leaderboardChart && (
+              <Panel className="p-4">
+                <PlotlyChart
+                  data={leaderboardChart.data}
+                  layout={leaderboardChart.layout}
+                  height={280}
+                  dark={dark}
+                  ariaLabel="Model cross-validation leaderboard comparison"
+                />
+              </Panel>
+            )}
+            {confusionChart && (
+              <Panel className="p-4">
+                <PlotlyChart
+                  data={confusionChart.data}
+                  layout={confusionChart.layout}
+                  height={280}
+                  dark={dark}
+                  ariaLabel="Holdout confusion matrix heatmap"
+                />
+              </Panel>
+            )}
+            {regressionCharts && (
+              <>
+                <Panel className="p-4">
+                  <PlotlyChart
+                    data={regressionCharts.actualVsPred.data}
+                    layout={regressionCharts.actualVsPred.layout}
+                    height={280}
+                    dark={dark}
+                    ariaLabel="Actual versus predicted scatter plot"
+                  />
+                </Panel>
+                <Panel className="p-4">
+                  <PlotlyChart
+                    data={regressionCharts.residuals.data}
+                    layout={regressionCharts.residuals.layout}
+                    height={280}
+                    dark={dark}
+                    ariaLabel="Residuals versus predicted plot"
+                  />
+                </Panel>
+              </>
+            )}
+            {importanceChart && (
+              <Panel className="p-4 lg:col-span-2">
+                <PlotlyChart
+                  data={importanceChart.data}
+                  layout={importanceChart.layout}
+                  height={300}
+                  dark={dark}
+                  ariaLabel="Permutation feature importance on holdout set"
+                />
+              </Panel>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'predict' && experiment.status === 'COMPLETED' && (
+        <PredictPanel experiment={experiment} dark={dark} />
+      )}
+      {tab === 'notebook' && experiment.status === 'COMPLETED' && (
+        <NotebookView experiment={experiment} />
+      )}
+      {tab === 'explanations' && <ExplanationTimeline events={events} />}
+      {tab === 'exports' && <ExportsView experiment={experiment} />}
+    </div>
+  )
+}

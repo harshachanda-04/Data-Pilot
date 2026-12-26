@@ -1,0 +1,599 @@
+import React, { useEffect, useState } from 'react'
+import { AlertTriangle, Play, Sliders, Sparkles } from 'lucide-react'
+import { AlertBox, Badge, Button, Panel, SectionHeader } from '../../components/ui'
+import { api, ApiError } from '../../lib/api'
+import type {
+  DatasetProfile,
+  ExperimentConfig,
+  ExperimentResponse,
+  ModelCatalogItem,
+  PreprocessingOptions,
+  TargetCheckResponse,
+  TaskType,
+} from '../../types/api'
+
+interface ExperimentSetupViewProps {
+  profile: DatasetProfile
+  targetColumn: string
+  excludedFeatures: string[]
+  preprocessingOptions: PreprocessingOptions
+  onChangeTarget: (col: string) => void
+  onChangeExcluded: (cols: string[]) => void
+  onChangePreprocessing: (opts: PreprocessingOptions) => void
+  onExperimentStarted: (exp: ExperimentResponse) => void
+}
+
+const CLASSIFICATION_METRICS = [
+  { key: 'f1', label: 'F1 Score' },
+  { key: 'accuracy', label: 'Accuracy' },
+  { key: 'balanced_accuracy', label: 'Balanced Accuracy' },
+  { key: 'roc_auc', label: 'ROC-AUC' },
+  { key: 'precision', label: 'Precision' },
+  { key: 'recall', label: 'Recall' },
+]
+
+const REGRESSION_METRICS = [
+  { key: 'rmse', label: 'RMSE' },
+  { key: 'mae', label: 'MAE' },
+  { key: 'r2', label: 'R²' },
+  { key: 'mape', label: 'MAPE' },
+]
+
+export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
+  profile,
+  targetColumn,
+  excludedFeatures,
+  preprocessingOptions,
+  onChangeTarget,
+  onChangeExcluded,
+  onChangePreprocessing,
+  onExperimentStarted,
+}) => {
+  const [mode, setMode] = useState<'guided' | 'custom'>('guided')
+  const [targetCheck, setTargetCheck] = useState<TargetCheckResponse | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [taskType, setTaskType] = useState<TaskType>('classification')
+  const [primaryMetric, setPrimaryMetric] = useState('f1')
+  const [testSize, setTestSize] = useState(0.2)
+  const [cvFolds, setCvFolds] = useState(5)
+  const [randomSeed, setRandomSeed] = useState(42)
+  const [budgetSeconds, setBudgetSeconds] = useState(60)
+  const [modelsCatalog, setModelsCatalog] = useState<ModelCatalogItem[]>([])
+  const [selectedModels, setSelectedModels] = useState<string[]>([])
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<{ message: string; hint?: string } | null>(null)
+
+  useEffect(() => {
+    if (!targetColumn) {
+      setTargetCheck(null)
+      return
+    }
+    let active = true
+    setChecking(true)
+    setError(null)
+    api
+      .checkTarget(profile.dataset_id, targetColumn)
+      .then((res) => {
+        if (!active) return
+        setTargetCheck(res)
+        setTaskType(res.suggested_task)
+        setPrimaryMetric(res.recommended_metric)
+        setCvFolds(res.recommended_cv_folds)
+      })
+      .catch((err) => {
+        if (active) setError({ message: err instanceof Error ? err.message : 'Failed to inspect target.' })
+      })
+      .finally(() => {
+        if (active) setChecking(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [profile.dataset_id, targetColumn])
+
+  useEffect(() => {
+    let active = true
+    api.listModels(taskType, true).then((items) => {
+      if (!active) return
+      setModelsCatalog(items)
+      setSelectedModels(items.filter((m) => m.available !== false).map((m) => m.key))
+    })
+    const validKeys = (taskType === 'classification' ? CLASSIFICATION_METRICS : REGRESSION_METRICS).map(
+      (m) => m.key,
+    )
+    if (!validKeys.includes(primaryMetric)) {
+      setPrimaryMetric(taskType === 'classification' ? 'f1' : 'rmse')
+    }
+    return () => {
+      active = false
+    }
+  }, [taskType])
+
+  const includedCount = profile.columns.filter(
+    (c) => c.name !== targetColumn && !excludedFeatures.includes(c.name),
+  ).length
+
+  const likelyIds = profile.columns.filter(
+    (c) => c.name !== targetColumn && c.warnings.some((w) => w.toLowerCase().includes('identifier')),
+  )
+  const metricsList = taskType === 'classification' ? CLASSIFICATION_METRICS : REGRESSION_METRICS
+
+  async function handleStart() {
+    if (!targetColumn) {
+      setError({ message: 'Please explicitly select a target column before starting.' })
+      return
+    }
+    if (includedCount === 0) {
+      setError({ message: 'At least one feature column must be included.' })
+      return
+    }
+    if (targetCheck && !targetCheck.can_train) {
+      setError({ message: targetCheck.blocking_reason || 'Target cannot be used for training.' })
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    const config: ExperimentConfig = {
+      dataset_id: profile.dataset_id,
+      target_column: targetColumn,
+      task_type: taskType,
+      included_features: null,
+      excluded_features: excludedFeatures.filter((c) => c !== targetColumn),
+      primary_metric: primaryMetric,
+      test_size: testSize,
+      cv_folds: cvFolds,
+      random_seed: randomSeed,
+      preprocessing_options: preprocessingOptions,
+      candidate_models: mode === 'custom' ? selectedModels : [],
+      compute_budget_seconds: budgetSeconds,
+      mode,
+    }
+    try {
+      const started = await api.createExperiment(config)
+      onExperimentStarted(started)
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError({ message: err.message, hint: err.hint })
+      } else {
+        setError({ message: 'Could not start experiment.' })
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  function excludeSuggested(cols: string[]) {
+    const next = Array.from(new Set([...excludedFeatures, ...cols.filter((c) => c !== targetColumn)]))
+    onChangeExcluded(next)
+  }
+
+  return (
+    <div className="space-y-5">
+      <SectionHeader
+        title="Configure experiment"
+        subtitle="Explicitly confirm target, task type, validation strategy, and metric before training."
+        action={
+          <div
+            className="inline-flex rounded-md border p-0.5 text-[12.5px]"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-subtle)' }}
+          >
+            <button
+              onClick={() => setMode('guided')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-medium cursor-pointer"
+              style={{
+                backgroundColor: mode === 'guided' ? 'var(--surface)' : 'transparent',
+                color: mode === 'guided' ? 'var(--text)' : 'var(--text-muted)',
+              }}
+            >
+              <Sparkles size={14} /> Automatic mode
+            </button>
+            <button
+              onClick={() => setMode('custom')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-medium cursor-pointer"
+              style={{
+                backgroundColor: mode === 'custom' ? 'var(--surface)' : 'transparent',
+                color: mode === 'custom' ? 'var(--text)' : 'var(--text-muted)',
+              }}
+            >
+              <Sliders size={14} /> Custom mode
+            </button>
+          </div>
+        }
+      />
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div className="xl:col-span-8 space-y-4">
+          {/* Step 1: Target selection */}
+          <Panel className="p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+                1. Target column (required)
+              </h3>
+              <Badge tone={targetColumn ? 'success' : 'warning'}>
+                {targetColumn ? 'selected' : 'awaiting selection'}
+              </Badge>
+            </div>
+            <p className="text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+              DataPilot AI never guesses your target column automatically. Choose the column you want to predict.
+            </p>
+            <select
+              value={targetColumn}
+              onChange={(e) => onChangeTarget(e.target.value)}
+              aria-label="Target column"
+              className="w-full max-w-md rounded-md border px-3 py-2 text-[13.5px] font-mono-code"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                borderColor: targetColumn ? 'var(--accent-border)' : 'var(--border-strong)',
+                color: 'var(--text)',
+              }}
+            >
+              <option value="">— Select target column —</option>
+              {profile.columns.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} ({c.inferred_type}, {c.unique_count} unique)
+                </option>
+              ))}
+            </select>
+
+            {checking && (
+              <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                Inspecting target values and leakage risks…
+              </div>
+            )}
+
+            {targetCheck && (
+              <div className="space-y-3 pt-1">
+                <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                  <span style={{ color: 'var(--text-secondary)' }}>Suggested task:</span>
+                  <Badge tone="accent">{targetCheck.suggested_task}</Badge>
+                  <Badge tone={targetCheck.confidence === 'high' ? 'success' : 'warning'}>
+                    {targetCheck.confidence} confidence
+                  </Badge>
+                  <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                    {targetCheck.reason}
+                  </span>
+                </div>
+
+                {!targetCheck.can_train && targetCheck.blocking_reason && (
+                  <AlertBox tone="error" title="Target cannot be trained">
+                    {targetCheck.blocking_reason}
+                  </AlertBox>
+                )}
+
+                {targetCheck.warnings.map((w, idx) => (
+                  <AlertBox
+                    key={idx}
+                    tone={w.severity === 'error' ? 'error' : w.severity === 'warning' ? 'warning' : 'info'}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{w.message}</span>
+                      {w.code === 'potential_leakage' && w.column && !excludedFeatures.includes(w.column) && (
+                        <Button size="sm" onClick={() => excludeSuggested([w.column!])}>
+                          Exclude {w.column}
+                        </Button>
+                      )}
+                    </div>
+                  </AlertBox>
+                ))}
+              </div>
+            )}
+
+            {likelyIds.length > 0 && (
+              <AlertBox tone="info">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Advisory: likely identifier column(s) detected (
+                    <span className="font-mono-code">{likelyIds.map((c) => c.name).join(', ')}</span>).
+                    Excluding IDs helps prevent overfitting.
+                  </span>
+                  {likelyIds.some((c) => !excludedFeatures.includes(c.name)) && (
+                    <Button size="sm" onClick={() => excludeSuggested(likelyIds.map((c) => c.name))}>
+                      Exclude ID column(s)
+                    </Button>
+                  )}
+                </div>
+              </AlertBox>
+            )}
+          </Panel>
+
+          {/* Step 2: Task & metric */}
+          <Panel className="p-5 space-y-4">
+            <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+              2. Confirm task & primary metric
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <label className="block text-[12.5px]">
+                <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Task type
+                </span>
+                <select
+                  value={taskType}
+                  onChange={(e) => setTaskType(e.target.value as TaskType)}
+                  className="w-full rounded-md border px-3 py-2 text-[13.5px]"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="classification">Classification (categorical/discrete target)</option>
+                  <option value="regression">Regression (continuous numeric target)</option>
+                </select>
+              </label>
+
+              <label className="block text-[12.5px]">
+                <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Primary selection metric (CV only)
+                </span>
+                <select
+                  value={primaryMetric}
+                  onChange={(e) => setPrimaryMetric(e.target.value)}
+                  className="w-full rounded-md border px-3 py-2 text-[13.5px]"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  {metricsList.map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.label}
+                      {targetCheck?.recommended_metric === m.key ? ' (recommended)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-1 text-[12.5px]">
+              <label className="block">
+                <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Holdout split
+                </span>
+                <select
+                  value={testSize}
+                  onChange={(e) => setTestSize(Number(e.target.value))}
+                  className="w-full rounded-md border px-2.5 py-1.5 tabular-nums"
+                  style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                >
+                  <option value={0.15}>15% test</option>
+                  <option value={0.2}>20% test</option>
+                  <option value={0.25}>25% test</option>
+                  <option value={0.3}>30% test</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  CV folds
+                </span>
+                <input
+                  type="number"
+                  min={2}
+                  max={10}
+                  value={cvFolds}
+                  onChange={(e) => setCvFolds(Math.max(2, Math.min(10, Number(e.target.value) || 2)))}
+                  className="w-full rounded-md border px-2.5 py-1.5 tabular-nums"
+                  style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                />
+              </label>
+              <label className="block">
+                <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Random seed
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  value={randomSeed}
+                  onChange={(e) => setRandomSeed(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full rounded-md border px-2.5 py-1.5 tabular-nums"
+                  style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                />
+              </label>
+              <label className="block">
+                <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Budget (sec)
+                </span>
+                <input
+                  type="number"
+                  min={10}
+                  max={300}
+                  value={budgetSeconds}
+                  onChange={(e) => setBudgetSeconds(Math.max(10, Math.min(300, Number(e.target.value) || 60)))}
+                  className="w-full rounded-md border px-2.5 py-1.5 tabular-nums"
+                  style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                />
+              </label>
+            </div>
+          </Panel>
+
+          {/* Custom mode options */}
+          {mode === 'custom' && (
+            <Panel className="p-5 space-y-4">
+              <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+                3. Candidate algorithms & custom preparation
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {modelsCatalog.map((m) => {
+                  const isAvailable = m.available !== false
+                  const checked = isAvailable && selectedModels.includes(m.key)
+                  return (
+                    <label
+                      key={m.key}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-[12.5px] ${
+                        isAvailable ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'
+                      }`}
+                      style={{
+                        borderColor: checked ? 'var(--accent-border)' : 'var(--border)',
+                        backgroundColor: checked ? 'var(--accent-soft)' : 'var(--surface-subtle)',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!isAvailable}
+                        checked={checked}
+                        onChange={(e) => {
+                          if (!isAvailable) return
+                          if (e.target.checked) {
+                            setSelectedModels([...selectedModels, m.key])
+                          } else {
+                            setSelectedModels(selectedModels.filter((k) => k !== m.key))
+                          }
+                        }}
+                        className="mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="font-semibold flex flex-wrap items-center gap-1.5" style={{ color: 'var(--text)' }}>
+                          {m.display_name}
+                          {m.is_baseline && <Badge tone="neutral">baseline</Badge>}
+                          {!isAvailable && m.requires_package && (
+                            <Badge tone="warning" mono>install {m.requires_package}</Badge>
+                          )}
+                        </span>
+                        <span className="block mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                          {m.description}
+                        </span>
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+
+              <div className="pt-3 border-t grid grid-cols-2 md:grid-cols-4 gap-3 text-[12.5px]" style={{ borderColor: 'var(--border)' }}>
+                <label>
+                  <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>Numeric impute</span>
+                  <select
+                    value={preprocessingOptions.numeric_impute}
+                    onChange={(e) =>
+                      onChangePreprocessing({
+                        ...preprocessingOptions,
+                        numeric_impute: e.target.value as PreprocessingOptions['numeric_impute'],
+                      })
+                    }
+                    className="w-full rounded-md border px-2 py-1.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <option value="median">Median</option>
+                    <option value="mean">Mean</option>
+                    <option value="most_frequent">Most frequent</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>Scaling</span>
+                  <select
+                    value={preprocessingOptions.numeric_scaling}
+                    onChange={(e) =>
+                      onChangePreprocessing({
+                        ...preprocessingOptions,
+                        numeric_scaling: e.target.value as PreprocessingOptions['numeric_scaling'],
+                      })
+                    }
+                    className="w-full rounded-md border px-2 py-1.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <option value="standard">Standard</option>
+                    <option value="minmax">MinMax</option>
+                    <option value="none">None</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>Encoding</span>
+                  <select
+                    value={preprocessingOptions.categorical_encoding}
+                    onChange={(e) =>
+                      onChangePreprocessing({
+                        ...preprocessingOptions,
+                        categorical_encoding: e.target.value as PreprocessingOptions['categorical_encoding'],
+                      })
+                    }
+                    className="w-full rounded-md border px-2 py-1.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <option value="onehot">One-Hot</option>
+                    <option value="ordinal">Ordinal</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>Outliers</span>
+                  <select
+                    value={preprocessingOptions.outlier_strategy}
+                    onChange={(e) =>
+                      onChangePreprocessing({
+                        ...preprocessingOptions,
+                        outlier_strategy: e.target.value as PreprocessingOptions['outlier_strategy'],
+                      })
+                    }
+                    className="w-full rounded-md border px-2 py-1.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <option value="none">Off (default)</option>
+                    <option value="clip_iqr">Clip IQR (1.5×)</option>
+                  </select>
+                </label>
+              </div>
+            </Panel>
+          )}
+        </div>
+
+        {/* Right: summary card */}
+        <Panel className="xl:col-span-4 p-5 space-y-4 sticky top-6">
+          <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+            Experiment plan summary
+          </h3>
+          <dl className="space-y-2 text-[13px] tabular-nums">
+            {[
+              ['Dataset', profile.filename],
+              ['Target', targetColumn || 'Not selected'],
+              ['Task', taskType],
+              ['Included features', `${includedCount} of ${profile.column_count - (targetColumn ? 1 : 0)}`],
+              ['Primary metric', primaryMetric],
+              ['Validation', `${cvFolds}-fold CV + ${Math.round(testSize * 100)}% holdout`],
+              ['Random seed', String(randomSeed)],
+              ['Models', mode === 'custom' ? `${selectedModels.length} selected` : `${modelsCatalog.length} baselines`],
+              ['Outlier clipping', preprocessingOptions.outlier_strategy === 'clip_iqr' ? 'Enabled (IQR)' : 'Off'],
+              ['Drop duplicates', preprocessingOptions.drop_duplicates ? 'Enabled' : 'Off'],
+            ].map(([k, v]) => (
+              <div key={k} className="flex items-center justify-between gap-2 border-b pb-1.5 last:border-b-0" style={{ borderColor: 'var(--border)' }}>
+                <dt style={{ color: 'var(--text-muted)' }}>{k}</dt>
+                <dd className="font-medium font-mono-code text-[12px] text-right truncate max-w-[190px]" style={{ color: 'var(--text)' }}>
+                  {v}
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          <div
+            className="rounded-md p-3 text-[12px] flex items-start gap-2"
+            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+          >
+            <AlertTriangle size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+            <span>
+              Model selection uses <strong>cross-validation scores only</strong>. The holdout test set stays untouched until the final evaluation step.
+            </span>
+          </div>
+
+          {error && (
+            <AlertBox tone="error" title={error.message}>
+              {error.hint || 'Adjust the configuration and try again.'}
+            </AlertBox>
+          )}
+
+          <Button
+            variant="primary"
+            className="w-full"
+            disabled={
+              submitting ||
+              !targetColumn ||
+              includedCount === 0 ||
+              (mode === 'custom' && selectedModels.length === 0) ||
+              (targetCheck !== null && !targetCheck.can_train)
+            }
+            onClick={() => void handleStart()}
+          >
+            <Play size={15} />
+            {submitting ? 'Starting training…' : 'Start Training'}
+          </Button>
+        </Panel>
+      </div>
+    </div>
+  )
+}

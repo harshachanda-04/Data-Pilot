@@ -1,0 +1,182 @@
+@import "tailwindcss";
+
+:root,
+:root[data-theme='dark'] {
+  --bg: #0a0a0b;
+  --surface-secondary: #0e0e10;
+  --surface: #141416;
+  --surface-subtle: #18181b;
+  --surface-hover: #1f1f23;
+  --border: #27272a;
+  --border-strong: #3f3f46;
+  --text: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  /* Monochrome high-contrast primary action + single disciplined engineering blue */
+  --primary-bg: #f4f4f5;
+  --primary-bg-hover: #e4e4e7;
+  --primary-ink: #09090b;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-strong: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.12);
+  --accent-border: rgba(59, 130, 246, 0.34);
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.11);
+  --warning: #eab308;
+  --warning-soft: rgba(234, 179, 8, 0.11);
+  --error: #ef4444;
+  --error-soft: rgba(239, 68, 68, 0.12);
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme='light'] {
+  --bg: #fafafa;
+  --surface-secondary: #f4f4f5;
+  --surface: #ffffff;
+  --surface-subtle: #f4f4f5;
+  --surface-hover: #ececef;
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --primary-bg: #18181b;
+  --primary-bg-hover: #27272a;
+  --primary-ink: #fafafa;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-strong: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.08);
+  --accent-border: rgba(37, 99, 235, 0.28);
+  --success: #16a34a;
+  --success-soft: rgba(22, 163, 74, 0.09);
+  --warning: #ca8a04;
+  --warning-soft: rgba(202, 138, 4, 0.09);
+  --error: #dc2626;
+  --error-soft: rgba(220, 38, 38, 0.09);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.animate-view-enter {
+  animation: viewEnter 120ms ease-out both;
+}
+
+.animate-toast-in {
+  animation: toastIn 140ms ease-out both;
+}
+
+.animate-indeterminate {
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
+
+.surface-card {
+  background-color: var(--surface);
+  border-color: var(--border);
+  transition: border-color 120ms ease;
+}
+
+.surface-card-interactive:hover {
+  border-color: var(--border-strong);
+}
+
+.dp-btn {
+  transition: background-color 110ms ease, border-color 110ms ease, opacity 110ms ease;
+}
+.dp-btn-primary:hover:not(:disabled) {
+  background-color: var(--primary-bg-hover) !important;
+}
+.dp-btn-secondary:hover:not(:disabled) {
+  background-color: var(--surface-hover) !important;
+  border-color: var(--border-strong) !important;
+}
+
+.dp-row-hover {
+  transition: background-color 100ms ease;
+}
+.dp-row-hover:hover {
+  background-color: var(--surface-hover) !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-view-enter,
+  .animate-toast-in,
+  .animate-indeterminate {
+    animation: none !important;
+  }
+  .surface-card,
+  .dp-btn {
+    transition: none !important;
+  }
+}
