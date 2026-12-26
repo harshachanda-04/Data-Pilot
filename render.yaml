@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: datapilot-api
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    healthCheckPath: /health
+    envVars:
+      - key: DATAPILOT_DATA_DIR
+        value: /tmp/datapilot-data
+      - key: DATAPILOT_CORS_ORIGINS
+        value: https://datapilot-ai-kohl.vercel.app,https://datapilot-ai-harsha004.vercel.app
+      - key: DATAPILOT_MAX_UPLOAD_MB
+        value: "10"
+      - key: DATAPILOT_MAX_ROWS
+        value: "20000"
+      - key: DATAPILOT_DEFAULT_BUDGET_SECONDS
+        value: "45"
