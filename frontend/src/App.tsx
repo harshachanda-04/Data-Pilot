@@ -443,7 +443,9 @@ export default function App() {
                 ? 'api: offline'
                 : API_BASE
                   ? `api: ${API_BASE.replace(/^https?:\/\//, '')}`
-                  : 'api: 127.0.0.1:8010'}
+                  : import.meta.env.DEV
+                    ? 'api: 127.0.0.1:8010'
+                    : 'api: connected'}
             </span>
           </div>
 
@@ -650,9 +652,9 @@ export default function App() {
             <AlertBox tone="error" title="Backend API unreachable">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span>
-                  {API_BASE ? (
+                  {!import.meta.env.DEV ? (
                     <>
-                      Could not reach <code className="font-mono-code">{API_BASE}</code>. Free Render
+                      Could not reach the backend API{API_BASE ? <> (<code className="font-mono-code">{API_BASE}</code>)</> : null}. Free Render
                       instances sleep after idle and take ~30–60s to wake up — wait a moment and
                       retry (or hard-refresh with <code className="font-mono-code">Ctrl+Shift+R</code>).
                       {backendError && (

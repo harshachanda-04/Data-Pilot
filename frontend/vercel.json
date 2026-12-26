@@ -3,6 +3,8 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/health", "destination": "https://datapilot-api-uvo3.onrender.com/health" },
+    { "source": "/api/:path*", "destination": "https://datapilot-api-uvo3.onrender.com/api/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
