@@ -2,7 +2,7 @@
 
 **From Raw Data to Intelligent Models.** — Transparent, reproducible, leakage-safe AutoML for tabular datasets.
 
-**Live app:** https://datapilot-ai-kohl.vercel.app · **API health:** https://datapilot-api-production.up.railway.app/health
+**Live app:** https://datapilot-ai-kohl.vercel.app · **API health:** https://datapilot-api-uvo3.onrender.com/health *(free tier — first request after idle may take ~30–60s to wake up)*
 
 DataPilot AI is a local-first open-source web workbench (FastAPI + scikit-learn backend, React + TypeScript + Vite + Plotly frontend) built for both beginners and experienced data scientists.
 
