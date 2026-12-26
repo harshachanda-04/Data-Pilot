@@ -41,6 +41,7 @@ st.set_page_config(
     page_title="DataPilot AI — Tabular AutoML Workbench",
     page_icon=":material/query_stats:",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 # Isolated temporary runtime storage per Streamlit Cloud container session
@@ -101,6 +102,21 @@ def _reset_prep() -> None:
     st.session_state.dp_excluded = []
 
 
+def _go_to(page: str) -> None:
+    st.session_state.dp_nav = page
+
+
+NAV_ITEMS = [
+    "Analyze",
+    "Preparation",
+    "AutoML Experiment",
+    "Results & Predict",
+    "Explanations",
+    "Notebook & Exports",
+    "Model Library",
+]
+
+
 # Sidebar navigation & dataset loader
 with st.sidebar:
     st.markdown("### DataPilot AI")
@@ -143,21 +159,21 @@ with st.sidebar:
             st.rerun()
 
     st.divider()
-    section = st.radio(
-        "Workspace",
-        [
-            "Analyze",
-            "Preparation",
-            "AutoML Experiment",
-            "Results & Predict",
-            "Explanations",
-            "Notebook & Exports",
-            "Model Library",
-        ],
+    st.caption("Limits: 25 MB · 50,000 rows · 200 cols · CPU-only runtime")
+
+
+# Always-visible top workspace navigation (works even if sidebar is collapsed or scrolled)
+section = (
+    st.segmented_control(
+        "Workspace navigation",
+        NAV_ITEMS,
+        default="Analyze",
         key="dp_nav",
+        label_visibility="collapsed",
+        width="stretch",
     )
-    st.divider()
-    st.caption("Limits: 25 MB · 50,000 rows · 200 cols · CPU-only local runtime")
+    or "Analyze"
+)
 
 
 # Main workspace header
@@ -504,9 +520,19 @@ elif section == "AutoML Experiment":
             st.session_state.dp_experiment_id = exp.experiment_id
         if exp.status == "COMPLETED":
             st.success(f"Completed experiment `{exp.experiment_id}` — selected **{exp.selected_model_name}** by CV `{exp.primary_metric}`.")
-            st.info("Switch to **Results & Predict**, **Explanations**, or **Notebook & Exports** in the sidebar.")
         else:
             st.error(exp.error_message or "Experiment failed.", title=f"Status: {exp.status}")
+
+    if active_exp_id or st.session_state.dp_experiment_id:
+        last_exp_id = st.session_state.dp_experiment_id
+        last_exp = MANAGER.get_experiment(last_exp_id)
+        if last_exp.status == "COMPLETED":
+            with st.container(border=True):
+                st.markdown(f"**Latest completed run:** `{last_exp.experiment_id}` — **{last_exp.selected_model_name}**")
+                j1, j2, j3 = st.columns(3)
+                j1.button("Open Results & Predict", type="primary", width="stretch", key="jump_results", on_click=_go_to, args=("Results & Predict",))
+                j2.button("Open Explanations", width="stretch", key="jump_expl", on_click=_go_to, args=("Explanations",))
+                j3.button("Open Notebook & Exports", width="stretch", key="jump_nb", on_click=_go_to, args=("Notebook & Exports",))
 
 # ---------------------------------------------------------------------------
 # 4. RESULTS & PREDICT
