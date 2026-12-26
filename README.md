@@ -15,16 +15,6 @@ DataPilot AI is a local-first open-source web workbench for beginners and data p
 
 ## Quick start
 
-### Option A — Streamlit App (and Streamlit Community Cloud)
-
-```powershell
-.\backend\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
-```
-
-Deploy on [Streamlit Community Cloud](https://share.streamlit.io): select this repository, branch `main`, and main file path `streamlit_app.py` (uses root [requirements.txt](requirements.txt) and [.streamlit/config.toml](.streamlit/config.toml)).
-
-### Option B — Full Web Workbench (FastAPI + React/Vite)
-
 ### 1. Backend (FastAPI + scikit-learn)
 
 ```powershell
