@@ -8,14 +8,13 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 import json
-import joblib
-import pandas as pd
 
 from app.core.errors import AppError
 from app.ml.dashboard_html import build_training_dashboard_html
 from app.ml.experiment_runner import ExperimentManager
 from app.ml.model_registry import list_model_catalog
 from app.ml.notebook_export import build_notebook_dict
+from app.services.prediction_service import run_manual_prediction
 from app.schemas.experiment import (
     ArtifactInfo,
     ExperimentConfig,
@@ -183,60 +182,7 @@ def predict_single_row(
     storage: LocalStorage = Depends(get_storage),
 ) -> dict[str, object]:
     exp = manager.get_experiment(experiment_id)
-    if exp.status != "COMPLETED":
-        raise AppError("experiment_not_ready", "Experiment has not completed yet.", status_code=400)
-    pipe_art = next((a for a in exp.artifacts if a.kind == "pipeline"), None)
-    if not pipe_art:
-        raise AppError("artifact_not_found", "Fitted pipeline artifact is missing.", status_code=404)
-    idx = storage.load_artifact_index(pipe_art.artifact_id)
-    pipe_path = Path(idx["path"]).resolve()
-    try:
-        pipe_path.relative_to(storage.root.resolve())
-    except ValueError as exc:
-        raise AppError("path_error", "Invalid artifact path.", status_code=400) from exc
-    if not pipe_path.exists():
-        raise AppError("artifact_not_found", "Pipeline file no longer exists on disk.", status_code=404)
-
-    features = exp.config.included_features or []
-    row_data: dict[str, Any] = {}
-    for col in features:
-        val = payload.row.get(col)
-        row_data[col] = None if val == "" else val
-    frame = pd.DataFrame([row_data])
-
-    # Load only the trusted pipeline created by this local app inside storage.root
-    pipeline = joblib.load(pipe_path)
-    pre = pipeline.named_steps.get("preprocessor")
-    if pre is not None:
-        for name, _, cols in pre.transformers_:
-            if name.startswith("num_"):
-                for col in cols:
-                    if col in frame.columns:
-                        frame[col] = pd.to_numeric(frame[col], errors="coerce")
-    pred = pipeline.predict(frame)[0]
-    pred_val = pred.item() if hasattr(pred, "item") else pred
-
-    probabilities: list[dict[str, object]] = []
-    if exp.config.task_type == "classification" and hasattr(pipeline, "predict_proba"):
-        try:
-            probs = pipeline.predict_proba(frame)[0]
-            classes = list(pipeline.named_steps["model"].classes_)
-            probabilities = sorted(
-                [{"label": str(cls), "probability": round(float(p), 4)} for cls, p in zip(classes, probs)],
-                key=lambda x: x["probability"],
-                reverse=True,
-            )
-        except Exception:
-            probabilities = []
-
-    return {
-        "experiment_id": experiment_id,
-        "task_type": exp.config.task_type,
-        "target_column": exp.config.target_column,
-        "prediction": round(float(pred_val), 4) if exp.config.task_type == "regression" else str(pred_val),
-        "probabilities": probabilities,
-        "selected_model_name": exp.selected_model_name,
-    }
+    return run_manual_prediction(exp=exp, row=payload.row, storage=storage)
 
 
 @router.get("/artifacts/{artifact_id}/download")

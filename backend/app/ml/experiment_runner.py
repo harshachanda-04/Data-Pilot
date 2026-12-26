@@ -303,6 +303,24 @@ class ExperimentManager:
                 status_code=400,
             )
 
+        # Validate optional external validation / test datasets (Workflow B)
+        for role, ext_id in (
+            ("validation", config.validation_dataset_id),
+            ("test", config.test_dataset_id),
+        ):
+            if not ext_id:
+                continue
+            ext_df = read_stored_dataframe(self.storage, ext_id, self.settings)
+            needed = set(included) | {config.target_column}
+            missing = sorted(needed - set(ext_df.columns))
+            if missing:
+                raise AppError(
+                    "role_schema_mismatch",
+                    f"External {role} dataset is missing required column(s): {', '.join(missing)}.",
+                    status_code=400,
+                    hint=f"Ensure the {role} dataset has the same target and included feature columns as the training dataset.",
+                )
+
         return meta, df, included, excluded
 
     def create_and_start(self, config: ExperimentConfig, *, synchronous: bool = False) -> ExperimentResponse:
@@ -469,43 +487,72 @@ class ExperimentManager:
             if len(X) < 10:
                 raise AppError("insufficient_rows", "Too few valid rows remain after target cleaning.")
 
-            # Stratified holdout split when feasible
-            stratify_arg = None
+            # Stratified holdout split when feasible (or explicit external test role!)
             stratified = False
-            if cfg.task_type == "classification":
-                vc = y.value_counts()
-                if int(vc.min()) >= 2 and int(round(len(y) * cfg.test_size)) >= len(vc):
-                    stratify_arg = y
-                    stratified = True
-                else:
-                    exp.warnings.append("Holdout split used random (unstratified) sampling due to rare class count.")
+            if cfg.test_dataset_id:
+                ext_test_df = read_stored_dataframe(self.storage, cfg.test_dataset_id, self.settings)
+                ext_test_df = ext_test_df.dropna(subset=[cfg.target_column]).reset_index(drop=True)
+                X_train, y_train = X, y
+                X_holdout = ext_test_df[features].copy()
+                y_holdout = (
+                    pd.to_numeric(ext_test_df[cfg.target_column], errors="coerce")
+                    if cfg.task_type == "regression"
+                    else ext_test_df[cfg.target_column].astype(str)
+                )
+                if cfg.task_type == "regression":
+                    tm = y_holdout.notna()
+                    X_holdout, y_holdout = X_holdout.loc[tm].reset_index(drop=True), y_holdout.loc[tm].reset_index(drop=True)
+                split_t0 = time.perf_counter()
+                exp.train_row_count = int(len(X_train))
+                exp.holdout_row_count = int(len(X_holdout))
+                add_event(
+                    operation_key="train_holdout_split",
+                    explanation_key="train_holdout_split",
+                    title="External test dataset role",
+                    status="applied",
+                    columns=[cfg.target_column],
+                    input_summary={"train_dataset_id": cfg.dataset_id, "test_dataset_id": cfg.test_dataset_id},
+                    parameters={"role": "external_test", "random_seed": cfg.random_seed},
+                    output_summary={"train_rows": int(len(X_train)), "holdout_rows": int(len(X_holdout))},
+                    reason="Used user-assigned external test dataset strictly for final single-pass evaluation.",
+                    duration_ms=(time.perf_counter() - split_t0) * 1000.0,
+                )
+            else:
+                stratify_arg = None
+                if cfg.task_type == "classification":
+                    vc = y.value_counts()
+                    if int(vc.min()) >= 2 and int(round(len(y) * cfg.test_size)) >= len(vc):
+                        stratify_arg = y
+                        stratified = True
+                    else:
+                        exp.warnings.append("Holdout split used random (unstratified) sampling due to rare class count.")
 
-            split_t0 = time.perf_counter()
-            X_train, X_holdout, y_train, y_holdout = train_test_split(
-                X,
-                y,
-                test_size=cfg.test_size,
-                random_state=cfg.random_seed,
-                stratify=stratify_arg,
-            )
-            exp.train_row_count = int(len(X_train))
-            exp.holdout_row_count = int(len(X_holdout))
-            add_event(
-                operation_key="train_holdout_split",
-                explanation_key="train_holdout_split",
-                title="Train / holdout split",
-                status="applied",
-                columns=[cfg.target_column],
-                input_summary={"total_rows": int(len(X))},
-                parameters={
-                    "test_size": cfg.test_size,
-                    "random_seed": cfg.random_seed,
-                    "stratified": stratified,
-                },
-                output_summary={"train_rows": int(len(X_train)), "holdout_rows": int(len(X_holdout))},
-                reason="Reserve an untouched holdout set before fitting preprocessing or selecting models.",
-                duration_ms=(time.perf_counter() - split_t0) * 1000.0,
-            )
+                split_t0 = time.perf_counter()
+                X_train, X_holdout, y_train, y_holdout = train_test_split(
+                    X,
+                    y,
+                    test_size=cfg.test_size,
+                    random_state=cfg.random_seed,
+                    stratify=stratify_arg,
+                )
+                exp.train_row_count = int(len(X_train))
+                exp.holdout_row_count = int(len(X_holdout))
+                add_event(
+                    operation_key="train_holdout_split",
+                    explanation_key="train_holdout_split",
+                    title="Train / holdout split",
+                    status="applied",
+                    columns=[cfg.target_column],
+                    input_summary={"total_rows": int(len(X))},
+                    parameters={
+                        "test_size": cfg.test_size,
+                        "random_seed": cfg.random_seed,
+                        "stratified": stratified,
+                    },
+                    output_summary={"train_rows": int(len(X_train)), "holdout_rows": int(len(X_holdout))},
+                    reason="Reserve an untouched holdout set before fitting preprocessing or selecting models.",
+                    duration_ms=(time.perf_counter() - split_t0) * 1000.0,
+                )
 
             # Inspect preprocessing plan (fitted inside every CV fold — log exact parameters!)
             _, prep_meta = build_preprocessor(X_train, features, cfg.preprocessing_options)
@@ -586,13 +633,51 @@ class ExperimentManager:
                     reason="Off by default to avoid silently modifying extreme valid measurements.",
                 )
 
-            # Configure cross-validation
-            splitter, actual_folds, strategy_label, cv_warnings = make_cv_splitter(
-                cfg.task_type, y_train, cfg.cv_folds, cfg.random_seed
-            )
+            # Configure cross-validation or external validation role
+            if cfg.validation_dataset_id:
+                ext_val_df = read_stored_dataframe(self.storage, cfg.validation_dataset_id, self.settings)
+                ext_val_df = ext_val_df.dropna(subset=[cfg.target_column]).reset_index(drop=True)
+                X_ext_val = ext_val_df[features].copy()
+                y_ext_val = (
+                    pd.to_numeric(ext_val_df[cfg.target_column], errors="coerce")
+                    if cfg.task_type == "regression"
+                    else ext_val_df[cfg.target_column].astype(str)
+                )
+                if cfg.task_type == "regression":
+                    vm = y_ext_val.notna()
+                    X_ext_val, y_ext_val = X_ext_val.loc[vm].reset_index(drop=True), y_ext_val.loc[vm].reset_index(drop=True)
+                X_train_cv = pd.concat([X_train, X_ext_val], ignore_index=True)
+                y_train_cv = pd.concat([y_train, y_ext_val], ignore_index=True)
+                tr_idx = np.arange(len(X_train))
+                va_idx = np.arange(len(X_train), len(X_train) + len(X_ext_val))
+
+                class _SingleExternalSplit:
+                    def split(self, _x: Any, _y: Any = None) -> Any:
+                        yield tr_idx, va_idx
+
+                splitter, actual_folds, strategy_label = (
+                    _SingleExternalSplit(),
+                    1,
+                    f"External validation ({len(X_ext_val)} rows)",
+                )
+                X_train_for_cv, y_train_for_cv = X_train_cv, y_train_cv
+                classes = (
+                    sorted(pd.concat([y_train_cv, y_holdout]).unique().tolist())
+                    if cfg.task_type == "classification"
+                    else []
+                )
+            else:
+                splitter, actual_folds, strategy_label, cv_warnings = make_cv_splitter(
+                    cfg.task_type, y_train, cfg.cv_folds, cfg.random_seed
+                )
+                exp.warnings.extend(cv_warnings)
+                X_train_for_cv, y_train_for_cv = X_train, y_train
+                classes = (
+                    sorted(pd.concat([y_train, y_holdout]).unique().tolist())
+                    if cfg.task_type == "classification"
+                    else []
+                )
             exp.validation_strategy = strategy_label
-            exp.warnings.extend(cv_warnings)
-            classes = sorted(y.unique().tolist()) if cfg.task_type == "classification" else []
 
             # Run candidate models
             exp.status = "RUNNING"
@@ -617,8 +702,8 @@ class ExperimentManager:
                 result, dur_ms = _evaluate_candidate_cv(
                     spec=spec,
                     df_sample=X_train,
-                    X_train=X_train,
-                    y_train=y_train,
+                    X_train=X_train_for_cv,
+                    y_train=y_train_for_cv,
                     feature_columns=features,
                     config=cfg,
                     splitter=splitter,

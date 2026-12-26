@@ -3,7 +3,7 @@ import { AlertTriangle, ArrowUpDown, ChevronLeft, ChevronRight, Info, Search } f
 import { PlotlyChart } from '../../components/PlotlyChart'
 import { AlertBox, Badge, Button, Panel, SectionHeader, StatCard } from '../../components/ui'
 import { api, formatBytes } from '../../lib/api'
-import type { ColumnProfile, CorrelationResponse, DatasetProfile, PreviewResponse } from '../../types/api'
+import type { ColumnProfile, CorrelationResponse, DatasetLineageResponse, DatasetProfile, PreviewResponse } from '../../types/api'
 
 interface DatasetProfileViewProps {
   profile: DatasetProfile
@@ -26,6 +26,7 @@ export const DatasetProfileView: React.FC<DatasetProfileViewProps> = ({
   const [selectedColName, setSelectedColName] = useState<string>(profile.columns[0]?.name ?? '')
   const [preview, setPreview] = useState<PreviewResponse | null>(null)
   const [correlations, setCorrelations] = useState<CorrelationResponse | null>(null)
+  const [lineage, setLineage] = useState<DatasetLineageResponse | null>(null)
   const [offset, setOffset] = useState(0)
   const [loadingPreview, setLoadingPreview] = useState(false)
   const limit = 20
@@ -34,6 +35,7 @@ export const DatasetProfileView: React.FC<DatasetProfileViewProps> = ({
     setSelectedColName(profile.columns[0]?.name ?? '')
     setOffset(0)
     setCorrelations(null)
+    api.getDatasetLineage(profile.dataset_id).then(setLineage).catch(() => setLineage(null))
   }, [profile.dataset_id])
 
   useEffect(() => {
@@ -736,7 +738,9 @@ export const DatasetProfileView: React.FC<DatasetProfileViewProps> = ({
           </span>
         </div>
         <div style={{ color: 'var(--text-muted)' }}>
-          Raw upload stored immutably outside public folders.
+          {lineage && lineage.parents.length > 0
+            ? `Derived via ${lineage.lineage_operation} from: ${lineage.parents.map((p) => p.filename).join(', ')}`
+            : 'Raw upload stored immutably outside public folders.'}
         </div>
       </Panel>
     </div>

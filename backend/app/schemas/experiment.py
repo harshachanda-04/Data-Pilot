@@ -77,6 +77,8 @@ class PreparationPreviewResponse(BaseModel):
 
 class ExperimentConfig(BaseModel):
     dataset_id: str
+    validation_dataset_id: str | None = None
+    test_dataset_id: str | None = None
     target_column: str
     task_type: TaskType
     included_features: list[str] | None = None

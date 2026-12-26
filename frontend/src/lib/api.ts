@@ -1,17 +1,26 @@
 import type {
+  BatchInspectResponse,
+  BatchPredictResponse,
+  CombinePayload,
+  CombinePreviewResponse,
+  CompatibilityResponse,
   CorrelationResponse,
+  DatasetLineageResponse,
   DatasetListItem,
   DatasetProfile,
   ExperimentConfig,
   ExperimentResponse,
   HealthResponse,
   ModelCatalogItem,
+  ModelStage,
   NotebookResponse,
   OperationEvent,
   PredictResponse,
+  PredictionHistoryItem,
   PreparationPreviewResponse,
   PreprocessingOptions,
   PreviewResponse,
+  RegistryFamily,
   TargetCheckResponse,
   TaskType,
 } from '../types/api'
@@ -29,8 +38,10 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init)
+  const res = await fetch(`${API_BASE}${path}`, init)
   if (!res.ok) {
     let message = `Request failed (${res.status})`
     let code = 'request_failed'
@@ -58,7 +69,7 @@ export const api = {
   uploadDataset: (file: File, onProgress?: (pct: number) => void) =>
     new Promise<DatasetProfile>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
-      xhr.open('POST', '/api/v1/datasets')
+      xhr.open('POST', `${API_BASE}/api/v1/datasets`)
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && onProgress) {
           onProgress(Math.round((ev.loaded / ev.total) * 100))
@@ -103,6 +114,77 @@ export const api = {
 
   deleteDataset: (id: string) =>
     request<{ deleted: boolean }>(`/api/v1/datasets/${id}`, { method: 'DELETE' }),
+
+  checkCompatibility: (datasetIds: string[]) =>
+    request<CompatibilityResponse>('/api/v1/datasets/compatibility', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataset_ids: datasetIds }),
+    }),
+
+  previewCombine: (payload: CombinePayload) =>
+    request<CombinePreviewResponse>('/api/v1/datasets/combine/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  combineDatasets: (payload: CombinePayload) =>
+    request<DatasetProfile>('/api/v1/datasets/combine', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getDatasetLineage: (id: string) =>
+    request<DatasetLineageResponse>(`/api/v1/datasets/${id}/lineage`),
+
+  inspectBatch: (expId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<BatchInspectResponse>(`/api/v1/experiments/${expId}/predict/batch/inspect`, {
+      method: 'POST',
+      body: form,
+    })
+  },
+
+  runBatchPredict: (
+    expId: string,
+    file: File,
+    columnMapping: Record<string, string>,
+    idColumn?: string,
+  ) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('column_mapping', JSON.stringify(columnMapping))
+    if (idColumn) form.append('id_column', idColumn)
+    return request<BatchPredictResponse>(`/api/v1/experiments/${expId}/predict/batch`, {
+      method: 'POST',
+      body: form,
+    })
+  },
+
+  getPredictionHistory: () =>
+    request<PredictionHistoryItem[]>('/api/v1/predictions/history'),
+
+  listRegistry: () => request<RegistryFamily[]>('/api/v1/registry/models'),
+
+  registerModel: (payload: { name: string; experiment_id: string; notes?: string }) =>
+    request<RegistryFamily>('/api/v1/registry/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateModelStage: (modelId: string, version: number, stage: ModelStage) =>
+    request<RegistryFamily>(`/api/v1/registry/models/${modelId}/versions/${version}/stage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stage }),
+    }),
+
+  deleteRegisteredModel: (modelId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/registry/models/${modelId}`, { method: 'DELETE' }),
 
   checkTarget: (id: string, target_column: string) =>
     request<TargetCheckResponse>(`/api/v1/datasets/${id}/target-check`, {
@@ -167,9 +249,13 @@ export const api = {
   getNotebook: (id: string) =>
     request<NotebookResponse>(`/api/v1/experiments/${id}/notebook`),
 
-  notebookDownloadUrl: (id: string) => `/api/v1/experiments/${id}/notebook/download`,
+  notebookDownloadUrl: (id: string) => `${API_BASE}/api/v1/experiments/${id}/notebook/download`,
 
-  downloadUrl: (artifactId: string) => `/api/v1/artifacts/${artifactId}/download`,
+  downloadUrl: (artifactId: string) => `${API_BASE}/api/v1/artifacts/${artifactId}/download`,
+
+  dashboardUrl: (expId: string) => `${API_BASE}/api/v1/experiments/${expId}/dashboard`,
+
+  resolveUrl: (path: string) => (path.startsWith('http') ? path : `${API_BASE}${path}`),
 }
 
 export function formatBytes(bytes: number): string {

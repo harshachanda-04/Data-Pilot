@@ -9,11 +9,15 @@ import pandas as pd
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.services.upload_service import compute_sha256, read_stored_dataframe
+from app.services.upload_service import compute_sha256, read_stored_dataframe, serialize_cell
 from app.storage.local_storage import LocalStorage, generate_id, sanitize_display_filename
 
-JoinType = Literal["inner", "left", "outer"]
+JoinType = Literal["inner", "left", "right", "outer", "full"]
 ConcatAlign = Literal["union", "intersection"]
+
+
+def _normalize_join_how(join_type: JoinType) -> Literal["inner", "left", "right", "outer"]:
+    return "outer" if join_type == "full" else join_type
 
 
 def analyze_compatibility(
@@ -28,9 +32,8 @@ def analyze_compatibility(
     all_cols = sorted(set.union(*col_sets))
     schema_ratio = len(common_cols) / max(len(all_cols), 1)
 
-    # Candidate join keys: shared columns with non-trivial overlap between first two tables
     candidates: list[dict[str, Any]] = []
-    if len(common_cols) > 0:
+    if common_cols:
         base_df = named_dfs[0][2]
         for col in common_cols:
             base_vals = set(base_df[col].dropna().astype(str).unique().tolist())
@@ -63,7 +66,7 @@ def analyze_compatibility(
         recommended_mode = "concat"
         summary = (
             f"High schema match ({len(common_cols)}/{len(all_cols)} shared columns). "
-            f"Recommended: stack rows vertically (concat)."
+            f"Recommended: append rows vertically."
         )
     elif candidates:
         best = candidates[0]
@@ -76,7 +79,7 @@ def analyze_compatibility(
         recommended_mode = "concat"
         summary = (
             f"Limited schema overlap ({len(common_cols)}/{len(all_cols)} shared columns). "
-            f"Choose common columns to stack, or pick a matching join key."
+            f"Choose common columns to append, or pick a matching join key."
         )
 
     return {
@@ -90,7 +93,7 @@ def analyze_compatibility(
     }
 
 
-def combine_dataframes(
+def combine_dataframes_with_stats(
     named_dfs: list[tuple[str, str, pd.DataFrame]],
     *,
     mode: Literal["concat", "merge"],
@@ -99,10 +102,21 @@ def combine_dataframes(
     add_source_column: bool = True,
     join_key: str | None = None,
     join_type: JoinType = "inner",
-) -> pd.DataFrame:
-    """Safely stack or join multiple DataFrames while enforcing row/column limits."""
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Safely append or join datasets and return (combined_df, relationship_stats)."""
     if len(named_dfs) < 2:
         raise AppError("need_multiple_datasets", "Select at least two datasets to combine.", status_code=400)
+
+    base_rows = len(named_dfs[0][2])
+    stats: dict[str, Any] = {
+        "mode": mode,
+        "input_rows": [len(df) for _, _, df in named_dfs],
+        "unmatched_left": 0,
+        "unmatched_right": 0,
+        "duplicate_left_keys": 0,
+        "duplicate_right_keys": 0,
+        "row_multiplication_ratio": 1.0,
+    }
 
     if mode == "concat":
         frames = []
@@ -110,7 +124,7 @@ def combine_dataframes(
         if align == "intersection" and not common_cols:
             raise AppError(
                 "no_common_columns",
-                "Selected datasets share no common columns to stack.",
+                "Selected datasets share no common columns to append.",
                 status_code=400,
                 hint="Switch alignment to 'union' to keep all columns, or choose matching files.",
             )
@@ -120,6 +134,7 @@ def combine_dataframes(
                 part["_source_file"] = fname
             frames.append(part)
         combined = pd.concat(frames, ignore_index=True, sort=False)
+        stats["row_multiplication_ratio"] = round(len(combined) / max(sum(stats["input_rows"]), 1), 2)
     else:
         if not join_key:
             raise AppError("missing_join_key", "Choose a shared key column to join datasets.", status_code=400)
@@ -130,36 +145,43 @@ def combine_dataframes(
                     f"Key column '{join_key}' was not found in '{fname}'.",
                     status_code=400,
                 )
+        how = _normalize_join_how(join_type)
         combined = named_dfs[0][2].copy()
         combined[join_key] = combined[join_key].astype(str)
-        for idx, (_, fname, df) in enumerate(named_dfs[1:], start=2):
+        for idx, (_, _, df) in enumerate(named_dfs[1:], start=2):
             right = df.copy()
             right[join_key] = right[join_key].astype(str)
-            # Estimate worst-case cardinality before exploding memory on bad M:N keys
-            if len(combined) * len(right) > settings.max_rows * 200:
-                left_dups = combined[join_key].duplicated().any()
-                right_dups = right[join_key].duplicated().any()
-                if left_dups and right_dups:
-                    raise AppError(
-                        "many_to_many_join_blocked",
-                        f"Both tables contain duplicate values in '{join_key}', which could cause a huge cartesian join.",
-                        status_code=400,
-                        hint="Pick a unique identifier key column.",
-                    )
+            left_dups = int(combined[join_key].duplicated().sum())
+            right_dups = int(right[join_key].duplicated().sum())
+            left_keys = set(combined[join_key].dropna().unique().tolist())
+            right_keys = set(right[join_key].dropna().unique().tolist())
+            stats["duplicate_left_keys"] += left_dups
+            stats["duplicate_right_keys"] += right_dups
+            stats["unmatched_left"] += len(left_keys - right_keys)
+            stats["unmatched_right"] += len(right_keys - left_keys)
+
+            if len(combined) * len(right) > settings.max_rows * 200 and left_dups > 0 and right_dups > 0:
+                raise AppError(
+                    "many_to_many_join_blocked",
+                    f"Both tables contain duplicate values in '{join_key}', which could cause a huge cartesian join.",
+                    status_code=400,
+                    hint="Pick a unique identifier key column.",
+                )
             combined = pd.merge(
                 combined,
                 right,
                 on=join_key,
-                how=join_type,
+                how=how,
                 suffixes=("", f"_ds{idx}"),
             )
+        stats["row_multiplication_ratio"] = round(len(combined) / max(base_rows, 1), 2)
 
     if combined.empty:
         raise AppError(
             "empty_combined_dataset",
             "Combining the selected datasets produced 0 rows.",
             status_code=400,
-            hint="Try 'left' or 'outer' join, or verify that key values match across files.",
+            hint="Try 'left', 'right', or 'full' join, or verify that key values match across files.",
         )
     if len(combined) > settings.max_rows:
         raise AppError(
@@ -175,7 +197,67 @@ def combine_dataframes(
             status_code=413,
             hint="Use 'intersection' alignment or exclude extra columns.",
         )
-    return combined
+    stats["output_rows"] = int(len(combined))
+    stats["output_columns"] = int(len(combined.columns))
+    return combined, stats
+
+
+def combine_dataframes(
+    named_dfs: list[tuple[str, str, pd.DataFrame]],
+    *,
+    mode: Literal["concat", "merge"],
+    settings: Settings,
+    align: ConcatAlign = "union",
+    add_source_column: bool = True,
+    join_key: str | None = None,
+    join_type: JoinType = "inner",
+) -> pd.DataFrame:
+    df, _ = combine_dataframes_with_stats(
+        named_dfs,
+        mode=mode,
+        settings=settings,
+        align=align,
+        add_source_column=add_source_column,
+        join_key=join_key,
+        join_type=join_type,
+    )
+    return df
+
+
+def preview_combined_dataset(
+    *,
+    dataset_ids: list[str],
+    mode: Literal["concat", "merge"],
+    storage: LocalStorage,
+    settings: Settings,
+    align: ConcatAlign = "union",
+    add_source_column: bool = True,
+    join_key: str | None = None,
+    join_type: JoinType = "inner",
+    limit: int = 15,
+) -> dict[str, Any]:
+    named_dfs = [
+        (did, storage.load_dataset_metadata(did)["filename"], read_stored_dataframe(storage, did, settings))
+        for did in dataset_ids
+    ]
+    combined, stats = combine_dataframes_with_stats(
+        named_dfs,
+        mode=mode,
+        settings=settings,
+        align=align,
+        add_source_column=add_source_column,
+        join_key=join_key,
+        join_type=join_type,
+    )
+    rows = [
+        {str(k): serialize_cell(v) for k, v in r.items()}
+        for r in combined.head(limit).to_dict(orient="records")
+    ]
+    return {
+        "columns": [str(c) for c in combined.columns],
+        "rows": rows,
+        "relationship_stats": stats,
+    }
 
 
 def save_combined_dataset(
@@ -194,7 +276,7 @@ def save_combined_dataset(
         (did, storage.load_dataset_metadata(did)["filename"], read_stored_dataframe(storage, did, settings))
         for did in dataset_ids
     ]
-    combined = combine_dataframes(
+    combined, stats = combine_dataframes_with_stats(
         named_dfs,
         mode=mode,
         settings=settings,
@@ -218,8 +300,40 @@ def save_combined_dataset(
         "column_count": int(len(combined.columns)),
         "missing_cells": int(combined.isna().sum().sum()),
         "duplicate_row_count": int(combined.duplicated().sum()),
-        "source_dataset_ids": dataset_ids,
-        "combine_mode": mode,
+        "parent_dataset_ids": dataset_ids,
+        "lineage_operation": mode,
+        "combine_spec": {
+            "mode": mode,
+            "align": align,
+            "add_source_column": add_source_column,
+            "join_key": join_key,
+            "join_type": join_type,
+        },
+        "relationship_stats": stats,
     }
     storage.save_dataset_metadata(dataset_id, meta)
     return meta, combined
+
+
+def get_dataset_lineage(dataset_id: str, storage: LocalStorage) -> dict[str, Any]:
+    meta = storage.load_dataset_metadata(dataset_id)
+    parents = []
+    for pid in meta.get("parent_dataset_ids", []):
+        try:
+            pm = storage.load_dataset_metadata(pid)
+            parents.append({"dataset_id": pid, "filename": pm["filename"], "row_count": pm.get("row_count", 0)})
+        except AppError:
+            parents.append({"dataset_id": pid, "filename": "(deleted)", "row_count": 0})
+    children = []
+    for item in storage.list_dataset_metadata():
+        if dataset_id in item.get("parent_dataset_ids", []):
+            children.append({"dataset_id": item["dataset_id"], "filename": item["filename"], "row_count": item.get("row_count", 0)})
+    return {
+        "dataset_id": dataset_id,
+        "filename": meta["filename"],
+        "lineage_operation": meta.get("lineage_operation", "upload"),
+        "combine_spec": meta.get("combine_spec"),
+        "relationship_stats": meta.get("relationship_stats"),
+        "parents": parents,
+        "children": children,
+    }

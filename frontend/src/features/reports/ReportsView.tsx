@@ -74,7 +74,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ experiments, onOpenExp
 
                 <div className="flex flex-wrap gap-2 mt-auto">
                   <a
-                    href={`/api/v1/experiments/${exp.experiment_id}/dashboard`}
+                    href={api.dashboardUrl(exp.experiment_id)}
                     target="_blank"
                     rel="noreferrer"
                     className="dp-btn dp-btn-primary inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] font-medium"

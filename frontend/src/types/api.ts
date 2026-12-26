@@ -141,6 +141,120 @@ export interface NotebookResponse {
   }
 }
 
+export interface CompatibilityResponse {
+  dataset_count: number
+  common_columns: string[]
+  all_columns: string[]
+  schema_overlap_pct: number
+  candidate_keys: {
+    column: string
+    overlap_pct: number
+    unique_ratio: number
+    looks_like_key: boolean
+  }[]
+  recommended_mode: 'concat' | 'merge'
+  summary: string
+}
+
+export interface RelationshipStats {
+  mode: 'concat' | 'merge'
+  input_rows: number[]
+  unmatched_left: number
+  unmatched_right: number
+  duplicate_left_keys: number
+  duplicate_right_keys: number
+  row_multiplication_ratio: number
+  output_rows: number
+  output_columns: number
+}
+
+export interface CombinePayload {
+  dataset_ids: string[]
+  output_name: string
+  mode: 'concat' | 'merge'
+  align: 'union' | 'intersection'
+  add_source_column: boolean
+  join_key?: string | null
+  join_type: 'inner' | 'left' | 'right' | 'full'
+}
+
+export interface CombinePreviewResponse {
+  columns: string[]
+  rows: Record<string, unknown>[]
+  relationship_stats: RelationshipStats
+}
+
+export interface DatasetLineageResponse {
+  dataset_id: string
+  filename: string
+  lineage_operation: string
+  combine_spec: Record<string, unknown> | null
+  relationship_stats: RelationshipStats | null
+  parents: { dataset_id: string; filename: string; row_count: number }[]
+  children: { dataset_id: string; filename: string; row_count: number }[]
+}
+
+export interface BatchInspectResponse {
+  row_count: number
+  expected_features: string[]
+  incoming_columns: string[]
+  matched_columns: string[]
+  missing_columns: string[]
+  extra_columns: string[]
+  ready: boolean
+}
+
+export interface BatchPredictResponse {
+  job_id: string
+  experiment_id: string
+  filename: string
+  row_count: number
+  prediction_column: string
+  summary: Record<string, unknown>
+  columns: string[]
+  preview_rows: Record<string, unknown>[]
+  download_url: string
+}
+
+export interface PredictionHistoryItem {
+  id: string
+  mode: 'manual' | 'batch'
+  experiment_id: string
+  model_name: string | null
+  target_column: string
+  task_type: TaskType
+  row_count: number
+  summary: string
+  download_url?: string
+  created_at: string
+}
+
+export type ModelStage = 'candidate' | 'staging' | 'production' | 'archived'
+
+export interface RegistryVersion {
+  version: number
+  experiment_id: string
+  algorithm: string | null
+  primary_metric: string
+  cv_score: number | null
+  holdout_score: number | null
+  dataset_filename: string
+  dataset_fingerprint: string
+  stage: ModelStage
+  notes: string
+  pipeline_artifact_id: string | null
+  created_at: string
+}
+
+export interface RegistryFamily {
+  model_id: string
+  name: string
+  task_type: TaskType
+  target_column: string
+  created_at: string
+  versions: RegistryVersion[]
+}
+
 export interface MetricOption {
   key: string
   label: string
@@ -220,6 +334,8 @@ export interface ModelCatalogItem {
 
 export interface ExperimentConfig {
   dataset_id: string
+  validation_dataset_id?: string | null
+  test_dataset_id?: string | null
   target_column: string
   task_type: TaskType
   included_features: string[] | null

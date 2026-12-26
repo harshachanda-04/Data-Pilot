@@ -48,7 +48,15 @@ class LocalStorage:
         self.datasets_dir = self.root / "datasets"
         self.experiments_dir = self.root / "experiments"
         self.artifacts_dir = self.root / "artifacts"
-        for directory in (self.datasets_dir, self.experiments_dir, self.artifacts_dir):
+        self.predictions_dir = self.root / "predictions"
+        self.registry_dir = self.root / "registry"
+        for directory in (
+            self.datasets_dir,
+            self.experiments_dir,
+            self.artifacts_dir,
+            self.predictions_dir,
+            self.registry_dir,
+        ):
             directory.mkdir(parents=True, exist_ok=True)
 
     def _safe_child(self, base: Path, *parts: str) -> Path:
@@ -179,7 +187,63 @@ class LocalStorage:
             removed += 1
         return removed
 
-    def _write_json(self, path: Path, data: dict[str, Any]) -> None:
+    # Prediction history & job helpers
+    def append_prediction_history(self, entry: dict[str, Any]) -> None:
+        path = self._safe_child(self.predictions_dir, "history.json")
+        with self._io_lock:
+            items: list[dict[str, Any]] = []
+            if path.exists():
+                try:
+                    items = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    items = []
+            items.insert(0, entry)
+            self._write_json(path, items[:100])  # type: ignore[arg-type]
+
+    def load_prediction_history(self) -> list[dict[str, Any]]:
+        path = self._safe_child(self.predictions_dir, "history.json")
+        with self._io_lock:
+            if not path.exists():
+                return []
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return []
+
+    def save_batch_prediction_csv(self, job_id: str, filename: str, content: bytes) -> Path:
+        validate_opaque_id(job_id, "prediction job")
+        safe_name = sanitize_display_filename(filename)
+        path = self._safe_child(self.predictions_dir, "jobs", job_id, safe_name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        self._write_json(
+            self._safe_child(self.predictions_dir, "jobs", job_id, "meta.json"),
+            {"job_id": job_id, "filename": safe_name, "path": str(path), "size_bytes": len(content)},
+        )
+        return path
+
+    def load_batch_prediction_meta(self, job_id: str) -> dict[str, Any]:
+        validate_opaque_id(job_id, "prediction job")
+        path = self._safe_child(self.predictions_dir, "jobs", job_id, "meta.json")
+        if not path.exists():
+            raise AppError("prediction_job_not_found", "Prediction job not found.", status_code=404)
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    # Model registry helpers
+    def load_registry(self) -> list[dict[str, Any]]:
+        path = self._safe_child(self.registry_dir, "models.json")
+        with self._io_lock:
+            if not path.exists():
+                return []
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return []
+
+    def save_registry(self, families: list[dict[str, Any]]) -> None:
+        self._write_json(self._safe_child(self.registry_dir, "models.json"), families)  # type: ignore[arg-type]
+
+    def _write_json(self, path: Path, data: Any) -> None:
         payload = json.dumps(data, indent=2, default=str)
         with self._io_lock:
             path.parent.mkdir(parents=True, exist_ok=True)

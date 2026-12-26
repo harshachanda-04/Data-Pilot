@@ -3,11 +3,13 @@ import {
   Activity,
   Bell,
   BookOpen,
+  Boxes,
   Cpu,
   Database,
   FileBarChart,
   FlaskConical,
   GitCompare,
+  GitMerge,
   HelpCircle,
   LayoutDashboard,
   Menu,
@@ -19,6 +21,7 @@ import {
   Settings as SettingsIcon,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -26,12 +29,16 @@ import {
 } from 'lucide-react'
 import { PlotlyChart } from './components/PlotlyChart'
 import { AlertBox, Badge, Button, EmptyState, Panel, SectionHeader } from './components/ui'
+import { DatasetCombineView } from './features/datasets/DatasetCombineView'
 import { DatasetProfileView } from './features/datasets/DatasetProfileView'
+import { BatchPredictPanel } from './features/experiments/BatchPredictPanel'
 import { ExperimentResultsView } from './features/experiments/ExperimentResultsView'
 import { ExperimentSetupView } from './features/experiments/ExperimentSetupView'
 import { NotebookView } from './features/experiments/NotebookView'
+import { PredictPanel } from './features/experiments/PredictPanel'
 import { ExportsView } from './features/exports/ExportsView'
 import { ModelLibraryView } from './features/models/ModelLibraryView'
+import { ModelRegistryView } from './features/models/ModelRegistryView'
 import { PreparationView } from './features/preparation/PreparationView'
 import { ReportsView } from './features/reports/ReportsView'
 import { UploadPanel } from './features/upload/UploadPanel'
@@ -49,8 +56,11 @@ type NavSection =
   | 'overview'
   | 'upload'
   | 'datasets'
+  | 'combine'
   | 'experiments'
+  | 'predict'
   | 'models'
+  | 'registry'
   | 'notebooks'
   | 'reports'
   | 'docs'
@@ -88,6 +98,8 @@ export default function App() {
   const [activeExperiment, setActiveExperiment] = useState<ExperimentResponse | null>(null)
   const [activeEvents, setActiveEvents] = useState<OperationEvent[]>([])
   const [compareIds, setCompareIds] = useState<string[]>([])
+  const [predictExpId, setPredictExpId] = useState('')
+  const [studioMode, setStudioMode] = useState<'manual' | 'batch'>('manual')
 
   const [globalSearch, setGlobalSearch] = useState('')
   const [notifOpen, setNotifOpen] = useState(false)
@@ -278,8 +290,11 @@ export default function App() {
   const navItems: { id: NavSection; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard size={17} /> },
     { id: 'datasets', label: 'Datasets', icon: <Database size={17} /> },
+    { id: 'combine', label: 'Combine Datasets', icon: <GitMerge size={17} /> },
     { id: 'experiments', label: 'Experiments', icon: <FlaskConical size={17} /> },
+    { id: 'predict', label: 'Live Prediction', icon: <Sparkles size={17} /> },
     { id: 'models', label: 'Model Library', icon: <Cpu size={17} /> },
+    { id: 'registry', label: 'Model Registry', icon: <Boxes size={17} /> },
     { id: 'notebooks', label: 'Notebooks', icon: <NotebookText size={17} /> },
     { id: 'reports', label: 'Reports', icon: <FileBarChart size={17} /> },
     { id: 'docs', label: 'Documentation', icon: <BookOpen size={17} /> },
@@ -477,9 +492,12 @@ export default function App() {
                 {nav === 'overview' && 'Overview'}
                 {nav === 'upload' && 'Upload Dataset'}
                 {nav === 'datasets' && (activeDataset ? activeDataset.filename : 'Datasets')}
+                {nav === 'combine' && 'Combine Datasets'}
                 {nav === 'experiments' &&
                   (activeExperiment ? activeExperiment.experiment_id : 'Experiments')}
+                {nav === 'predict' && 'Live Prediction Studio'}
                 {nav === 'models' && 'Model Library'}
+                {nav === 'registry' && 'Model Registry'}
                 {nav === 'notebooks' && 'Notebooks & Commands'}
                 {nav === 'reports' && 'Reports'}
                 {nav === 'docs' && 'Documentation'}
@@ -797,7 +815,15 @@ export default function App() {
                 title="Upload Dataset"
                 subtitle="Import a CSV or XLSX file to launch schema profiling, quality diagnostics, and AutoML setup."
               />
-              <UploadPanel limits={health?.limits ?? null} onUploaded={handleUploaded} />
+              <UploadPanel
+                limits={health?.limits ?? null}
+                onUploaded={handleUploaded}
+                onMultiUploaded={(profs) => {
+                  void refreshLists()
+                  setNav('combine')
+                  pushToast('success', `Uploaded ${profs.length} datasets — review relevance & combine.`)
+                }}
+              />
             </div>
           )}
 
@@ -980,6 +1006,7 @@ export default function App() {
                   {datasetTab === 'experiments' && (
                     <ExperimentSetupView
                       profile={activeDataset}
+                      allDatasets={datasets}
                       targetColumn={targetColumn}
                       excludedFeatures={excludedFeatures}
                       preprocessingOptions={prepOptions}
@@ -1205,8 +1232,90 @@ export default function App() {
             </div>
           )}
 
+          {/* COMBINE DATASETS */}
+          {nav === 'combine' && (
+            <DatasetCombineView
+              datasets={datasets}
+              onCombined={handleUploaded}
+              onUploadMore={() => setNav('upload')}
+            />
+          )}
+
+          {/* LIVE PREDICTION STUDIO */}
+          {nav === 'predict' && (() => {
+            const completedExps = experiments.filter((e) => e.status === 'COMPLETED')
+            const chosen =
+              completedExps.find((e) => e.experiment_id === predictExpId) ?? completedExps[0] ?? null
+            if (!chosen) {
+              return (
+                <EmptyState
+                  icon={<Sparkles size={18} />}
+                  title="Train a model first to predict"
+                  description="Upload a dataset, select your target column, and complete an AutoML experiment. Then return here to enter your own custom inputs and get live predictions."
+                  action={
+                    <Button variant="primary" onClick={() => setNav('datasets')}>
+                      Go to Datasets
+                    </Button>
+                  }
+                />
+              )
+            }
+            return (
+              <div className="space-y-4">
+                <Panel className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Trained model:
+                    </span>
+                    <select
+                      value={chosen.experiment_id}
+                      onChange={(e) => setPredictExpId(e.target.value)}
+                      className="rounded-md border px-2.5 py-1.5 text-[12.5px] font-mono-code"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text)',
+                      }}
+                    >
+                      {completedExps.map((e) => (
+                        <option key={e.experiment_id} value={e.experiment_id}>
+                          {e.dataset_filename} → {e.config.target_column} ({e.selected_model_name ?? e.experiment_id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="inline-flex rounded-md border p-0.5 text-[12px]" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-subtle)' }}>
+                    {(['manual', 'batch'] as const).map((m) => (
+                      <button
+                        key={m}
+                        onClick={() => setStudioMode(m)}
+                        className="px-3 py-1 rounded font-medium cursor-pointer"
+                        style={{
+                          backgroundColor: studioMode === m ? 'var(--surface)' : 'transparent',
+                          color: studioMode === m ? 'var(--text)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {m === 'manual' ? 'Manual inputs' : 'Batch CSV / XLSX'}
+                      </button>
+                    ))}
+                  </div>
+                </Panel>
+                {studioMode === 'manual' ? (
+                  <PredictPanel experiment={chosen} dark={dark} />
+                ) : (
+                  <BatchPredictPanel experiment={chosen} />
+                )}
+              </div>
+            )
+          })()}
+
           {/* MODEL LIBRARY */}
           {nav === 'models' && <ModelLibraryView />}
+
+          {/* MODEL REGISTRY */}
+          {nav === 'registry' && (
+            <ModelRegistryView onOpenExperiment={(id) => void openExperiment(id)} />
+          )}
 
           {/* NOTEBOOKS & COMMANDS */}
           {nav === 'notebooks' && <NotebookView experiments={experiments} />}

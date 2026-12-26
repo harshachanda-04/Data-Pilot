@@ -3,6 +3,7 @@ import { AlertTriangle, Play, Sliders, Sparkles } from 'lucide-react'
 import { AlertBox, Badge, Button, Panel, SectionHeader } from '../../components/ui'
 import { api, ApiError } from '../../lib/api'
 import type {
+  DatasetListItem,
   DatasetProfile,
   ExperimentConfig,
   ExperimentResponse,
@@ -14,6 +15,7 @@ import type {
 
 interface ExperimentSetupViewProps {
   profile: DatasetProfile
+  allDatasets?: DatasetListItem[]
   targetColumn: string
   excludedFeatures: string[]
   preprocessingOptions: PreprocessingOptions
@@ -41,6 +43,7 @@ const REGRESSION_METRICS = [
 
 export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
   profile,
+  allDatasets = [],
   targetColumn,
   excludedFeatures,
   preprocessingOptions,
@@ -50,6 +53,8 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
   onExperimentStarted,
 }) => {
   const [mode, setMode] = useState<'guided' | 'custom'>('guided')
+  const [valDatasetId, setValDatasetId] = useState('')
+  const [testDatasetId, setTestDatasetId] = useState('')
   const [targetCheck, setTargetCheck] = useState<TargetCheckResponse | null>(null)
   const [checking, setChecking] = useState(false)
   const [taskType, setTaskType] = useState<TaskType>('classification')
@@ -135,6 +140,8 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
     setError(null)
     const config: ExperimentConfig = {
       dataset_id: profile.dataset_id,
+      validation_dataset_id: valDatasetId || null,
+      test_dataset_id: testDatasetId || null,
       target_column: targetColumn,
       task_type: taskType,
       included_features: null,
@@ -404,6 +411,51 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
                 />
               </label>
             </div>
+
+            {allDatasets.filter((d) => d.dataset_id !== profile.dataset_id).length > 0 && (
+              <div className="pt-3 border-t grid grid-cols-1 md:grid-cols-2 gap-3 text-[12.5px]" style={{ borderColor: 'var(--border)' }}>
+                <label className="block">
+                  <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    External validation dataset (optional)
+                  </span>
+                  <select
+                    value={valDatasetId}
+                    onChange={(e) => setValDatasetId(e.target.value)}
+                    className="w-full rounded-md border px-2.5 py-1.5 font-mono-code"
+                    style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <option value="">Use {cvFolds}-fold cross-validation</option>
+                    {allDatasets
+                      .filter((d) => d.dataset_id !== profile.dataset_id)
+                      .map((d) => (
+                        <option key={d.dataset_id} value={d.dataset_id}>
+                          {d.filename} ({d.row_count} rows)
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-medium block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    External final test dataset (optional)
+                  </span>
+                  <select
+                    value={testDatasetId}
+                    onChange={(e) => setTestDatasetId(e.target.value)}
+                    className="w-full rounded-md border px-2.5 py-1.5 font-mono-code"
+                    style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <option value="">Auto holdout split ({Math.round(testSize * 100)}%)</option>
+                    {allDatasets
+                      .filter((d) => d.dataset_id !== profile.dataset_id && d.dataset_id !== valDatasetId)
+                      .map((d) => (
+                        <option key={d.dataset_id} value={d.dataset_id}>
+                          {d.filename} ({d.row_count} rows)
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              </div>
+            )}
           </Panel>
 
           {/* Custom mode options */}

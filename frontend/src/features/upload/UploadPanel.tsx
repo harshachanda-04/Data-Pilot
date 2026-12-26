@@ -7,13 +7,20 @@ import type { DatasetProfile, HealthResponse } from '../../types/api'
 interface UploadPanelProps {
   limits: HealthResponse['limits'] | null
   onUploaded: (profile: DatasetProfile) => void
+  onMultiUploaded?: (profiles: DatasetProfile[]) => void
   compact?: boolean
 }
 
-export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, compact = false }) => {
+export const UploadPanel: React.FC<UploadPanelProps> = ({
+  limits,
+  onUploaded,
+  onMultiUploaded,
+  compact = false,
+}) => {
   const inputRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [statusLabel, setStatusLabel] = useState('')
   const [progress, setProgress] = useState(0)
   const [sampleLoading, setSampleLoading] = useState<'classification' | 'regression' | null>(null)
   const [error, setError] = useState<{ message: string; hint?: string } | null>(null)
@@ -22,40 +29,56 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
   const maxRows = limits?.max_rows ?? 50000
   const maxCols = limits?.max_cols ?? 200
 
-  async function handleFile(file: File | undefined) {
-    if (!file) return
+  async function handleFiles(fileList: FileList | null | undefined) {
+    if (!fileList || fileList.length === 0) return
+    const files = Array.from(fileList)
     setError(null)
-    const lower = file.name.toLowerCase()
-    if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
-      setError({
-        message: `Unsupported file type for "${file.name}".`,
-        hint: 'Upload a .csv or .xlsx tabular file.',
-      })
-      return
+    for (const file of files) {
+      const lower = file.name.toLowerCase()
+      if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+        setError({
+          message: `Unsupported file type for "${file.name}".`,
+          hint: 'Upload .csv or .xlsx tabular files only.',
+        })
+        return
+      }
+      if (file.size > maxMb * 1024 * 1024) {
+        setError({
+          message: `"${file.name}" exceeds the ${maxMb} MB limit.`,
+          hint: 'Reduce row count or remove unused columns before uploading.',
+        })
+        return
+      }
     }
-    if (file.size > maxMb * 1024 * 1024) {
-      setError({
-        message: `File exceeds the ${maxMb} MB limit.`,
-        hint: 'Reduce row count or remove unused columns before uploading.',
-      })
-      return
-    }
+
     setUploading(true)
     setProgress(0)
+    const uploaded: DatasetProfile[] = []
     try {
-      const profile = await api.uploadDataset(file, (pct) => setProgress(pct))
-      onUploaded(profile)
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i]
+        setStatusLabel(
+          files.length > 1 ? `Uploading ${i + 1} of ${files.length}: ${f.name}` : `Uploading ${f.name}`,
+        )
+        const profile = await api.uploadDataset(f, (pct) => setProgress(pct))
+        uploaded.push(profile)
+      }
+      if (uploaded.length === 1) {
+        onUploaded(uploaded[0])
+      } else if (uploaded.length > 1) {
+        if (onMultiUploaded) onMultiUploaded(uploaded)
+        else onUploaded(uploaded[uploaded.length - 1])
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setError({ message: err.message, hint: err.hint })
       } else {
-        setError({
-          message: 'Upload failed. Check that the backend API is running.',
-        })
+        setError({ message: 'Upload failed. Check that the backend API is running.' })
       }
     } finally {
       setUploading(false)
       setProgress(0)
+      setStatusLabel('')
       if (inputRef.current) inputRef.current.value = ''
     }
   }
@@ -86,7 +109,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
         onDrop={(e) => {
           e.preventDefault()
           setDragging(false)
-          void handleFile(e.dataTransfer.files?.[0])
+          void handleFiles(e.dataTransfer.files)
         }}
         onClick={() => !uploading && inputRef.current?.click()}
         onKeyDown={(e) => {
@@ -97,9 +120,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
         }}
         role="button"
         tabIndex={0}
-        aria-label="Upload CSV or XLSX dataset"
-        className={`rounded-xl border-2 border-dashed transition-colors duration-150 cursor-pointer text-center ${
-          compact ? 'px-4 py-7' : 'px-6 py-12'
+        aria-label="Upload one or more CSV or XLSX datasets"
+        className={`rounded-md border-2 border-dashed transition-colors duration-150 cursor-pointer text-center ${
+          compact ? 'px-4 py-6' : 'px-6 py-10'
         }`}
         style={{
           borderColor: dragging ? 'var(--accent)' : 'var(--border-strong)',
@@ -110,32 +133,33 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
           ref={inputRef}
           type="file"
           accept=".csv,.xlsx"
+          multiple
           className="hidden"
-          onChange={(e) => void handleFile(e.target.files?.[0])}
+          onChange={(e) => void handleFiles(e.target.files)}
         />
         <div
-          className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border"
+          className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md border"
           style={{
             backgroundColor: 'var(--surface)',
             borderColor: dragging ? 'var(--accent-border)' : 'var(--border)',
-            color: 'var(--accent)',
+            color: 'var(--text-secondary)',
           }}
         >
-          <Upload size={21} />
+          <Upload size={18} />
         </div>
-        <div className="text-[15px] font-semibold" style={{ color: 'var(--text)' }}>
+        <div className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
           {uploading
             ? progress < 100
-              ? `Uploading dataset… ${progress}%`
+              ? `${statusLabel} (${progress}%)`
               : 'Validating & profiling schema…'
-            : 'Drag and drop a CSV or XLSX dataset'}
+            : 'Drop one or more CSV / XLSX datasets'}
         </div>
-        <p className="text-[12.5px] mt-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-          Max {maxMb} MB · Up to {maxRows.toLocaleString()} rows × {maxCols} columns
+        <p className="text-[12px] mt-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+          Multi-file upload supported · Max {maxMb} MB per file · Up to {maxRows.toLocaleString()} rows × {maxCols} cols
         </p>
 
         {!uploading && (
-          <div className="mt-4">
+          <div className="mt-3.5">
             <Button
               size="sm"
               variant="primary"
@@ -151,7 +175,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
 
         {uploading && (
           <div
-            className="mt-5 mx-auto max-w-xs h-1.5 rounded-full overflow-hidden"
+            className="mt-4 mx-auto max-w-xs h-1.5 rounded-full overflow-hidden"
             style={{ backgroundColor: 'var(--border)' }}
           >
             {progress < 100 ? (
@@ -162,17 +186,17 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
             ) : (
               <div
                 className="h-full w-1/3 animate-indeterminate"
-                style={{ backgroundColor: 'var(--accent-strong)' }}
+                style={{ backgroundColor: 'var(--accent)' }}
               />
             )}
           </div>
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-          <ShieldCheck size={15} style={{ color: 'var(--success)' }} />
-          <span>Local storage only · Raw uploads are immutable · Training never starts automatically.</span>
+          <ShieldCheck size={14} style={{ color: 'var(--success)' }} />
+          <span>Raw uploads stay immutable. Files are never silently merged or trained automatically.</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -185,7 +209,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
               void handleSample('classification')
             }}
           >
-            <FileSpreadsheet size={14} />
+            <FileSpreadsheet size={13} />
             {sampleLoading === 'classification' ? 'Loading…' : 'Classification sample'}
           </Button>
           <Button
@@ -197,14 +221,14 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({ limits, onUploaded, co
               void handleSample('regression')
             }}
           >
-            <FileSpreadsheet size={14} />
+            <FileSpreadsheet size={13} />
             {sampleLoading === 'regression' ? 'Loading…' : 'Regression sample'}
           </Button>
         </div>
       </div>
 
       {error && (
-        <AlertBox tone="error" title={error.message} className="mt-4">
+        <AlertBox tone="error" title={error.message} className="mt-3.5">
           {error.hint || 'Verify the file format and try uploading again.'}
         </AlertBox>
       )}

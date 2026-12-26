@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react'
-import { Ban, CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react'
+import { Ban, Boxes, CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react'
 import { PlotlyChart } from '../../components/PlotlyChart'
 import { AlertBox, Badge, Button, Panel, SectionHeader, StatCard } from '../../components/ui'
-import { formatMetric } from '../../lib/api'
+import { api, formatMetric, formatRelativeDate } from '../../lib/api'
 import { ExplanationTimeline } from '../explanations/ExplanationTimeline'
 import { ExportsView } from '../exports/ExportsView'
+import { BatchPredictPanel } from './BatchPredictPanel'
 import { NotebookView } from './NotebookView'
 import { PredictPanel } from './PredictPanel'
-import type { ExperimentResponse, OperationEvent } from '../../types/api'
+import type { ExperimentResponse, OperationEvent, PredictionHistoryItem } from '../../types/api'
 
 interface ExperimentResultsViewProps {
   experiment: ExperimentResponse
@@ -38,7 +39,25 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
   onRerun,
 }) => {
   const [tab, setTab] = useState<'results' | 'predict' | 'notebook' | 'explanations' | 'exports'>('results')
+  const [predMode, setPredMode] = useState<'manual' | 'batch'>('manual')
+  const [predHistory, setPredHistory] = useState<PredictionHistoryItem[]>([])
+  const [regStatus, setRegStatus] = useState<string | null>(null)
   const [expandedModel, setExpandedModel] = useState<string | null>(null)
+
+  async function handleRegisterModel() {
+    const defaultName = `${experiment.dataset_filename.replace(/\.(csv|xlsx)$/i, '')}-${experiment.config.target_column}`
+    try {
+      const fam = await api.registerModel({ name: defaultName, experiment_id: experiment.experiment_id })
+      setRegStatus(`Registered ${fam.name} v${fam.versions[0]?.version ?? 1}`)
+    } catch {
+      setRegStatus('Registration failed')
+    }
+  }
+
+  React.useEffect(() => {
+    if (tab !== 'predict') return
+    void api.getPredictionHistory().then(setPredHistory).catch(() => {})
+  }, [tab, predMode])
 
   const isRunning = !['COMPLETED', 'FAILED', 'CANCELLED'].includes(experiment.status)
   const winner = experiment.models.find((m) => m.selected)
@@ -205,7 +224,12 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
         title={`Experiment ${experiment.experiment_id}`}
         subtitle={`${experiment.dataset_filename} · target: ${experiment.config.target_column} · ${experiment.config.task_type} · seed ${experiment.config.random_seed}`}
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {experiment.status === 'COMPLETED' && (
+              <Button size="sm" variant="primary" onClick={() => void handleRegisterModel()}>
+                <Boxes size={14} /> {regStatus ?? 'Register model'}
+              </Button>
+            )}
             {isRunning ? (
               <Button size="sm" variant="danger" onClick={onCancel}>
                 <Ban size={14} /> Cancel
@@ -545,7 +569,55 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
       )}
 
       {tab === 'predict' && experiment.status === 'COMPLETED' && (
-        <PredictPanel experiment={experiment} dark={dark} />
+        <div className="space-y-4">
+          <div className="inline-flex rounded-md border p-0.5 text-[12.5px]" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-subtle)' }}>
+            {(['manual', 'batch'] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => setPredMode(m)}
+                className="px-3 py-1 rounded font-medium cursor-pointer"
+                style={{
+                  backgroundColor: predMode === m ? 'var(--surface)' : 'transparent',
+                  color: predMode === m ? 'var(--text)' : 'var(--text-muted)',
+                }}
+              >
+                {m === 'manual' ? 'Manual prediction' : 'Batch CSV / XLSX'}
+              </button>
+            ))}
+          </div>
+
+          {predMode === 'manual' ? (
+            <PredictPanel experiment={experiment} dark={dark} />
+          ) : (
+            <BatchPredictPanel experiment={experiment} />
+          )}
+
+          {predHistory.length > 0 && (
+            <Panel className="overflow-hidden">
+              <div className="px-4 py-2.5 border-b text-[13px] font-semibold" style={{ borderColor: 'var(--border)', color: 'var(--text)' }}>
+                Prediction history ({predHistory.length})
+              </div>
+              <div className="divide-y text-[12px]" style={{ borderColor: 'var(--border)' }}>
+                {predHistory.slice(0, 8).map((h) => (
+                  <div key={h.id} className="px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Badge tone={h.mode === 'batch' ? 'accent' : 'neutral'}>{h.mode}</Badge>
+                      <span style={{ color: 'var(--text)' }}>{h.summary}</span>
+                    </div>
+                    <div className="flex items-center gap-3 tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      {h.download_url && (
+                        <a href={api.resolveUrl(h.download_url)} className="hover:underline" style={{ color: 'var(--accent-strong)' }}>
+                          Download CSV
+                        </a>
+                      )}
+                      <span>{formatRelativeDate(h.created_at)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
+        </div>
       )}
       {tab === 'notebook' && experiment.status === 'COMPLETED' && (
         <NotebookView experiment={experiment} />

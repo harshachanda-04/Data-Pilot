@@ -6,6 +6,8 @@ from fastapi.responses import JSONResponse
 
 from app.api.v1 import datasets as datasets_api
 from app.api.v1 import experiments as experiments_api
+from app.api.v1 import predictions as predictions_api
+from app.api.v1 import registry as registry_api
 from app.api.v1.router import api_router
 from app.core.config import Settings, settings as default_settings
 from app.core.errors import AppError
@@ -39,6 +41,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.dependency_overrides[datasets_api.get_storage] = lambda: storage
     app.dependency_overrides[experiments_api.get_storage] = lambda: storage
     app.dependency_overrides[experiments_api.get_manager] = lambda: manager
+    app.dependency_overrides[predictions_api.get_storage] = lambda: storage
+    app.dependency_overrides[predictions_api.get_manager] = lambda: manager
+    app.dependency_overrides[predictions_api.get_settings] = lambda: cfg
+    app.dependency_overrides[registry_api.get_storage] = lambda: storage
+    app.dependency_overrides[registry_api.get_manager] = lambda: manager
 
     @app.exception_handler(AppError)
     async def app_error_handler(_: Request, exc: AppError) -> JSONResponse:

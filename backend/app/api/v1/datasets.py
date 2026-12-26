@@ -17,7 +17,12 @@ from app.schemas.dataset import (
     TargetCheckResponse,
 )
 from app.schemas.experiment import PreparationPreviewRequest, PreparationPreviewResponse
-from app.services.merge_service import analyze_compatibility, save_combined_dataset
+from app.services.merge_service import (
+    analyze_compatibility,
+    get_dataset_lineage,
+    preview_combined_dataset,
+    save_combined_dataset,
+)
 from app.services.profiling_service import compute_correlation_matrix, profile_dataframe
 from app.services.upload_service import ingest_upload, read_stored_dataframe, serialize_cell
 from app.storage.local_storage import LocalStorage
@@ -204,7 +209,7 @@ class MergeDatasetsRequest(BaseModel):
     align: Literal["union", "intersection"] = "union"
     add_source_column: bool = True
     join_key: str | None = None
-    join_type: Literal["inner", "left", "outer"] = "inner"
+    join_type: Literal["inner", "left", "right", "outer", "full"] = "inner"
 
 
 @router.post("/compatibility")
@@ -220,6 +225,25 @@ def check_datasets_compatibility(
     return analyze_compatibility(named_dfs)
 
 
+@router.post("/combine/preview")
+def preview_combine(
+    payload: MergeDatasetsRequest,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    return preview_combined_dataset(
+        dataset_ids=payload.dataset_ids,
+        mode=payload.mode,
+        storage=storage,
+        settings=settings,
+        align=payload.align,
+        add_source_column=payload.add_source_column,
+        join_key=payload.join_key,
+        join_type=payload.join_type,
+    )
+
+
+@router.post("/combine", response_model=DatasetProfile, status_code=201)
 @router.post("/merge", response_model=DatasetProfile, status_code=201)
 def merge_datasets(
     payload: MergeDatasetsRequest,
@@ -238,6 +262,14 @@ def merge_datasets(
         join_type=payload.join_type,
     )
     return profile_dataframe(meta, df)
+
+
+@router.get("/{dataset_id}/lineage")
+def dataset_lineage(
+    dataset_id: str,
+    storage: LocalStorage = Depends(get_storage),
+) -> dict[str, object]:
+    return get_dataset_lineage(dataset_id, storage)
 
 
 @router.delete("/{dataset_id}")

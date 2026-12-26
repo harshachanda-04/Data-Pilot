@@ -355,3 +355,95 @@ def test_multi_dataset_compatibility_concat_and_merge(client: TestClient) -> Non
     assert joined.status_code == 201
     assert joined.json()["row_count"] == 2
     assert joined.json()["column_count"] == 4
+
+    # 3. Preview right join diagnostics + lineage endpoint
+    prev = client.post(
+        "/api/v1/datasets/combine/preview",
+        json={"dataset_ids": [id1, id3], "mode": "merge", "join_key": "customer_id", "join_type": "right"},
+    )
+    assert prev.status_code == 200
+    assert prev.json()["relationship_stats"]["unmatched_right"] == 1
+    assert prev.json()["relationship_stats"]["output_rows"] == 3
+
+    lineage = client.get(f"/api/v1/datasets/{joined.json()['dataset_id']}/lineage")
+    assert lineage.status_code == 200
+    assert len(lineage.json()["parents"]) == 2
+    assert lineage.json()["lineage_operation"] == "merge"
+
+
+def test_external_roles_batch_predict_and_model_registry(client: TestClient) -> None:
+    import time
+
+    # Create train & external test datasets with matching schema
+    sample_csv = (Path(__file__).resolve().parents[2] / "sample_data" / "classification_sample.csv").read_bytes()
+    df = pd.read_csv(io.BytesIO(sample_csv))
+    tr_bytes = df.iloc[:360].to_csv(index=False).encode("utf-8")
+    va_bytes = df.iloc[360:420].to_csv(index=False).encode("utf-8")
+    te_bytes = df.iloc[420:].to_csv(index=False).encode("utf-8")
+
+    tr_id = client.post("/api/v1/datasets", files={"file": ("train.csv", tr_bytes, "text/csv")}).json()["dataset_id"]
+    va_id = client.post("/api/v1/datasets", files={"file": ("val.csv", va_bytes, "text/csv")}).json()["dataset_id"]
+    te_id = client.post("/api/v1/datasets", files={"file": ("test.csv", te_bytes, "text/csv")}).json()["dataset_id"]
+
+    # Train using explicit external validation & test dataset roles
+    res = client.post(
+        "/api/v1/experiments",
+        json={
+            "dataset_id": tr_id,
+            "validation_dataset_id": va_id,
+            "test_dataset_id": te_id,
+            "target_column": "churned",
+            "task_type": "classification",
+            "excluded_features": ["customer_id", "region"],
+            "primary_metric": "f1",
+            "candidate_models": ["logistic_regression"],
+            "random_seed": 42,
+        },
+    )
+    assert res.status_code == 201, res.text
+    eid = res.json()["experiment_id"]
+    for _ in range(40):
+        st = client.get(f"/api/v1/experiments/{eid}").json()
+        if st["status"] in ("COMPLETED", "FAILED", "CANCELLED"):
+            break
+        time.sleep(0.15)
+    assert st["status"] == "COMPLETED", st.get("error_message")
+    assert "External validation" in st["validation_strategy"]
+    assert st["holdout_row_count"] == len(df.iloc[420:].dropna(subset=["churned"]))
+
+    # Batch prediction with a renamed column requiring explicit column_mapping
+    batch_df = df.iloc[420:435].drop(columns=["churned", "region"]).rename(columns={"tenure_months": "months_active"})
+    batch_bytes = batch_df.to_csv(index=False).encode("utf-8")
+    insp = client.post(
+        f"/api/v1/experiments/{eid}/predict/batch/inspect",
+        files={"file": ("new_batch.csv", batch_bytes, "text/csv")},
+    )
+    assert insp.status_code == 200
+    assert "tenure_months" in insp.json()["missing_columns"]
+
+    batch = client.post(
+        f"/api/v1/experiments/{eid}/predict/batch",
+        files={"file": ("new_batch.csv", batch_bytes, "text/csv")},
+        data={"column_mapping": '{"tenure_months":"months_active"}', "id_column": "customer_id"},
+    )
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["row_count"] == 15
+    assert batch.json()["columns"][0] == "customer_id"
+    assert batch.json()["columns"][1] == "predicted_churned"
+    dl = client.get(batch.json()["download_url"])
+    assert dl.status_code == 200 and len(dl.content) > 0
+
+    hist = client.get("/api/v1/predictions/history").json()
+    assert any(h["mode"] == "batch" and h["row_count"] == 15 for h in hist)
+
+    # Model Registry versioning + production promotion archives previous prod
+    reg1 = client.post("/api/v1/registry/models", json={"name": "churn-clf", "experiment_id": eid})
+    assert reg1.status_code == 201
+    mid = reg1.json()["model_id"]
+    reg2 = client.post("/api/v1/registry/models", json={"name": "churn-clf", "experiment_id": eid})
+    assert len(reg2.json()["versions"]) == 2
+    client.post(f"/api/v1/registry/models/{mid}/versions/1/stage", json={"stage": "production"})
+    after = client.post(f"/api/v1/registry/models/{mid}/versions/2/stage", json={"stage": "production"}).json()
+    stages = {v["version"]: v["stage"] for v in after["versions"]}
+    assert stages == {1: "archived", 2: "production"}
+    assert client.delete(f"/api/v1/registry/models/{mid}").json()["deleted"] is True
