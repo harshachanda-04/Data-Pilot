@@ -66,6 +66,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             },
         )
 
+    @app.get("/", tags=["system"])
+    def root() -> dict[str, str]:
+        return {"status": "ok", "service": cfg.app_name, "health": "/health", "docs": "/docs"}
+
     @app.get("/health", tags=["system"])
     def health() -> dict[str, object]:
         return {
