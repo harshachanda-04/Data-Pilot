@@ -1,4 +1,4 @@
-"""DataPilot AI — Streamlit Cloud entrypoint reusing the decoupled backend ML engine."""
+"""DataPilot AI — Streamlit Cloud workbench with dynamic data dashboards and prediction studio."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import joblib
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -35,7 +36,7 @@ from app.services.profiling_service import (  # noqa: E402
     profile_dataframe,
 )
 from app.services.upload_service import ingest_upload, read_stored_dataframe  # noqa: E402
-from app.storage.local_storage import LocalStorage  # noqa: E402
+from app.storage.local_storage import LocalStorage, neutralize_csv_cell  # noqa: E402
 
 st.set_page_config(
     page_title="DataPilot AI — Tabular AutoML Workbench",
@@ -44,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Isolated temporary runtime storage per Streamlit Cloud container session
+# Isolated temporary runtime storage per session
 if "dp_data_dir" not in st.session_state:
     st.session_state.dp_data_dir = Path(tempfile.mkdtemp(prefix="datapilot_"))
     st.session_state.dp_dataset_id = None
@@ -52,6 +53,9 @@ if "dp_data_dir" not in st.session_state:
     st.session_state.dp_target = ""
     st.session_state.dp_excluded = []
     st.session_state.dp_prep = PreprocessingOptions().model_dump()
+    st.session_state.dp_pred_history = []
+    st.session_state.dp_pred_inputs = {}
+    st.session_state.dp_actual_hint = None
 
 SETTINGS = Settings(
     data_dir=st.session_state.dp_data_dir,
@@ -62,6 +66,23 @@ SETTINGS = Settings(
 )
 STORAGE = LocalStorage(SETTINGS.data_dir)
 MANAGER = ExperimentManager(STORAGE, SETTINGS)
+
+BLUE = "#3b82f6"
+MUTED = "#71717a"
+AMBER = "#eab308"
+GREEN = "#22c55e"
+DARK_BG = "#18181b"
+
+NAV_ITEMS = [
+    "Dashboard",
+    "Analyze",
+    "Preparation",
+    "AutoML",
+    "Results & Predict",
+    "Explanations",
+    "Notebook & Exports",
+    "Model Library",
+]
 
 
 def _fmt_bytes(size: int) -> str:
@@ -83,6 +104,16 @@ def _load_cached_df(dataset_id: str, data_dir: str) -> pd.DataFrame:
     return read_stored_dataframe(LocalStorage(Path(data_dir)), dataset_id, SETTINGS)
 
 
+def _reset_dataset_state(dataset_id: str) -> None:
+    st.session_state.dp_dataset_id = dataset_id
+    st.session_state.dp_experiment_id = None
+    st.session_state.dp_target = ""
+    st.session_state.dp_excluded = []
+    st.session_state.dp_pred_history = []
+    st.session_state.dp_pred_inputs = {}
+    st.session_state.dp_actual_hint = None
+
+
 def _load_sample(sample_name: str, display_name: str) -> None:
     path = SETTINGS.sample_data_dir / f"{sample_name}_sample.csv"
     meta, _ = ingest_upload(
@@ -91,10 +122,7 @@ def _load_sample(sample_name: str, display_name: str) -> None:
         storage=STORAGE,
         settings=SETTINGS,
     )
-    st.session_state.dp_dataset_id = meta["dataset_id"]
-    st.session_state.dp_experiment_id = None
-    st.session_state.dp_target = ""
-    st.session_state.dp_excluded = []
+    _reset_dataset_state(meta["dataset_id"])
 
 
 def _reset_prep() -> None:
@@ -106,21 +134,58 @@ def _go_to(page: str) -> None:
     st.session_state.dp_nav = page
 
 
-NAV_ITEMS = [
-    "Analyze",
-    "Preparation",
-    "AutoML Experiment",
-    "Results & Predict",
-    "Explanations",
-    "Notebook & Exports",
-    "Model Library",
-]
+def _chart_layout(title: str, height: int = 320, **extra: Any) -> dict[str, Any]:
+    layout: dict[str, Any] = {
+        "title": {"text": title, "font": {"size": 14}},
+        "height": height,
+        "margin": {"t": 44, "r": 20, "b": 44, "l": 50},
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+    }
+    layout.update(extra)
+    return layout
 
 
-# Sidebar navigation & dataset loader
+def _prepare_prediction_frame(pipeline: Any, raw_df: pd.DataFrame) -> pd.DataFrame:
+    frame = raw_df.copy()
+    pre = pipeline.named_steps.get("preprocessor")
+    if pre is not None:
+        for name, _, tcols in pre.transformers_:
+            if name.startswith("num_"):
+                for tc in tcols:
+                    if tc in frame.columns:
+                        frame[tc] = pd.to_numeric(frame[tc], errors="coerce")
+    return frame
+
+
+def _fill_defaults(profile_cols: list[Any], features: list[str]) -> dict[str, str]:
+    col_map = {c.name: c for c in profile_cols}
+    defaults: dict[str, str] = {}
+    for feat in features:
+        cp = col_map.get(feat)
+        if cp and cp.inferred_type == "numeric" and cp.numeric_stats and cp.numeric_stats.median is not None:
+            defaults[feat] = str(cp.numeric_stats.median)
+        elif cp and cp.top_values:
+            defaults[feat] = cp.top_values[0].value
+        elif cp and cp.sample_values:
+            defaults[feat] = cp.sample_values[0]
+        else:
+            defaults[feat] = ""
+    return defaults
+
+
+def _sync_pred_widget_keys(values: dict[str, str]) -> None:
+    st.session_state.dp_pred_inputs = dict(values)
+    for k, v in values.items():
+        st.session_state[f"pred_{k}"] = v
+
+
+# ---------------------------------------------------------------------------
+# Sidebar — dataset loader & live runtime status
+# ---------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("### DataPilot AI")
-    st.caption("Transparent, leakage-safe tabular AutoML")
+    st.markdown("### :material/query_stats: DataPilot")
+    st.caption("Leakage-safe tabular AutoML workbench")
 
     uploaded = st.file_uploader(
         "Upload CSV or XLSX",
@@ -139,47 +204,56 @@ with st.sidebar:
                     settings=SETTINGS,
                 )
                 st.session_state.dp_last_upload = token
-                st.session_state.dp_dataset_id = meta["dataset_id"]
-                st.session_state.dp_experiment_id = None
-                st.session_state.dp_target = ""
-                st.session_state.dp_excluded = []
+                _reset_dataset_state(meta["dataset_id"])
                 st.toast(f"Loaded {meta['filename']} ({meta['row_count']:,} rows).")
             except AppError as exc:
                 st.error(exc.message, title="Upload rejected")
 
-    st.caption("Or load a synthetic sample dataset:")
+    st.caption("Synthetic sample datasets")
     c_s1, c_s2 = st.columns(2)
     with c_s1:
-        if st.button("Classification", key="load_clf", width="stretch"):
+        if st.button("Churn (clf)", key="load_clf", width="stretch"):
             _load_sample("classification", "churn_classification_sample.csv")
             st.rerun()
     with c_s2:
-        if st.button("Regression", key="load_reg", width="stretch"):
+        if st.button("Housing (reg)", key="load_reg", width="stretch"):
             _load_sample("regression", "housing_regression_sample.csv")
             st.rerun()
 
     st.divider()
-    st.caption("Limits: 25 MB · 50,000 rows · 200 cols · CPU-only runtime")
+    if st.session_state.dp_dataset_id:
+        active_meta = STORAGE.load_dataset_metadata(st.session_state.dp_dataset_id)
+        st.markdown("**Active dataset**")
+        st.caption(
+            f"`{active_meta['filename']}`  \n"
+            f"{active_meta.get('row_count', 0):,} rows × {active_meta.get('column_count', 0)} cols"
+        )
+    if st.session_state.dp_experiment_id:
+        st.markdown("**Active experiment**")
+        st.caption(f"`{st.session_state.dp_experiment_id}`")
+    st.divider()
+    st.caption("Limits: 25 MB · 50,000 rows · 200 cols")
 
 
-# Always-visible top workspace navigation (works even if sidebar is collapsed or scrolled)
+# ---------------------------------------------------------------------------
+# Always-visible horizontal navigation bar
+# ---------------------------------------------------------------------------
 section = (
     st.segmented_control(
         "Workspace navigation",
         NAV_ITEMS,
-        default="Analyze",
+        default="Dashboard",
         key="dp_nav",
         label_visibility="collapsed",
         width="stretch",
     )
-    or "Analyze"
+    or "Dashboard"
 )
 
-
-# Main workspace header
 dataset_id: str | None = st.session_state.dp_dataset_id
 active_exp_id: str | None = st.session_state.dp_experiment_id
 
+# Model library needs no dataset
 if section == "Model Library":
     st.title("Model library")
     st.caption("Supervised baselines and ensembles registered in this runtime.")
@@ -205,25 +279,32 @@ if section == "Model Library":
         ),
         hide_index=True,
         width="stretch",
-        alt="Table of installed and optional AutoML algorithms",
+        alt="Catalog of installed and optional supervised machine learning algorithms",
     )
     st.stop()
 
+# Empty state when no dataset is loaded
 if not dataset_id:
     st.title("Your Data Science Workspace")
-    st.caption("Turn tabular datasets into reproducible, leakage-safe machine learning experiments.")
+    st.caption("Turn tabular datasets into interactive dashboards, reproducible AutoML experiments, and live predictions.")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Formats", "CSV · XLSX")
+    c2.metric("Algorithms", "16 installed")
+    c3.metric("Upload limit", "25 MB")
+    c4.metric("Validation", "CV + Holdout")
+
     with st.container(border=True):
-        st.subheader("Get started")
+        st.subheader("Start with a dataset")
         st.markdown(
-            "Upload a `.csv` or `.xlsx` file in the left sidebar, or click one of the synthetic sample datasets below to inspect profiling, preparation previews, cross-validated AutoML, live predictions, and standalone Jupyter notebook exports."
+            "Upload your own `.csv` or `.xlsx` file in the sidebar, or launch one of the synthetic sample datasets below to explore live dashboards, correlations, preprocessing previews, AutoML leaderboards, Prediction Studio, and standalone `.ipynb` notebook export."
         )
-        col1, col2 = st.columns([1, 1])
-        with col1:
-            if st.button("Explore classification sample (churn)", type="primary", width="stretch", key="hero_clf"):
+        b1, b2 = st.columns(2)
+        with b1:
+            if st.button(":material/dataset: Explore churn classification", type="primary", width="stretch", key="hero_clf"):
                 _load_sample("classification", "churn_classification_sample.csv")
                 st.rerun()
-        with col2:
-            if st.button("Explore regression sample (housing)", width="stretch", key="hero_reg"):
+        with b2:
+            if st.button(":material/home_work: Explore housing regression", width="stretch", key="hero_reg"):
                 _load_sample("regression", "housing_regression_sample.csv")
                 st.rerun()
     st.stop()
@@ -231,23 +312,198 @@ if not dataset_id:
 meta = STORAGE.load_dataset_metadata(dataset_id)
 df = _load_cached_df(dataset_id, str(SETTINGS.data_dir))
 profile = profile_dataframe(meta, df)
+num_col_names = [c.name for c in profile.columns if c.inferred_type == "numeric"]
+cat_col_names = [c.name for c in profile.columns if c.inferred_type != "numeric" and c.unique_count <= 25]
 
-st.title(profile.filename)
-st.caption(
-    f"SHA-256: `{profile.content_fingerprint[:16]}…` · {profile.row_count:,} rows × {profile.column_count} cols · {_fmt_bytes(profile.memory_bytes)} in memory"
-)
+# Compact header
+h_left, h_right = st.columns([3, 1.5], vertical_alignment="bottom")
+with h_left:
+    st.title(profile.filename)
+    st.caption(
+        f"`{profile.content_fingerprint[:14]}…` · {profile.row_count:,} rows × {profile.column_count} cols · {_fmt_bytes(profile.memory_bytes)} in memory"
+    )
+with h_right:
+    if section not in ("AutoML", "Results & Predict"):
+        st.button(
+            ":material/play_arrow: Train models",
+            type="primary",
+            width="stretch",
+            key="hdr_train_btn",
+            on_click=_go_to,
+            args=("AutoML",),
+        )
+    elif active_exp_id and section != "Results & Predict":
+        st.button(
+            ":material/leaderboard: View results",
+            type="primary",
+            width="stretch",
+            key="hdr_results_btn",
+            on_click=_go_to,
+            args=("Results & Predict",),
+        )
 
 # ---------------------------------------------------------------------------
-# 1. ANALYZE
+# 1. DYNAMIC DATA DASHBOARD
 # ---------------------------------------------------------------------------
-if section == "Analyze":
+if section == "Dashboard":
+    # Interactive filter toolbar
+    filtered = df.copy()
+    with st.container(border=True):
+        f1, f2, f3 = st.columns([1.2, 1.6, 1.2], vertical_alignment="bottom")
+        with f1:
+            filter_col = st.selectbox(
+                "Filter by category",
+                ["None"] + cat_col_names,
+                key="dash_filter_col",
+            )
+        with f2:
+            if filter_col != "None":
+                vals = sorted(df[filter_col].dropna().astype(str).unique().tolist())
+                picked_vals = st.multiselect(
+                    f"Values in {filter_col}",
+                    vals,
+                    default=vals,
+                    key=f"dash_filter_vals_{filter_col}",
+                )
+                filtered = filtered[filtered[filter_col].astype(str).isin(picked_vals)]
+            else:
+                st.caption("Pick a categorical column to slice every KPI and chart dynamically.")
+        with f3:
+            kpi_num = st.selectbox(
+                "KPI numeric column",
+                num_col_names if num_col_names else ["—"],
+                key="dash_kpi_num",
+            )
+
+    # Responsive KPI row
     k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Rows", f"{profile.row_count:,}")
-    k2.metric("Columns", str(profile.column_count))
-    k3.metric("Missing cells", f"{profile.missing_cells:,}")
-    k4.metric("Duplicates", f"{profile.duplicate_row_count:,}")
-    k5.metric("Memory", _fmt_bytes(profile.memory_bytes))
+    pct_shown = (len(filtered) / max(len(df), 1)) * 100.0
+    miss_filtered = int(filtered.isna().sum().sum())
+    miss_pct = (miss_filtered / max(len(filtered) * max(len(filtered.columns), 1), 1)) * 100.0
+    k1.metric("Rows shown", f"{len(filtered):,}", delta=f"{pct_shown:.0f}% of total" if filter_col != "None" else None)
+    k2.metric("Columns", str(len(filtered.columns)))
+    k3.metric("Missing cells", f"{miss_filtered:,}", delta=f"{miss_pct:.1f}%", delta_color="inverse" if miss_filtered > 0 else "off")
+    k4.metric("Duplicates", f"{int(filtered.duplicated().sum()):,}")
+    if kpi_num in filtered.columns and num_col_names:
+        num_s = pd.to_numeric(filtered[kpi_num], errors="coerce").dropna()
+        k5.metric(f"Avg {kpi_num}", _fmt_metric(float(num_s.mean()), 2) if len(num_s) else "—")
+    else:
+        k5.metric("Memory", _fmt_bytes(profile.memory_bytes))
 
+    if filtered.empty:
+        st.warning("No rows match the active filter. Select at least one category value.", title="Empty slice")
+        st.stop()
+
+    # Row 1 of charts: Group-by Aggregation + Numeric Distribution
+    row1_l, row1_r = st.columns(2)
+    with row1_l:
+        with st.container(border=True):
+            if cat_col_names and num_col_names:
+                g1, g2, g3 = st.columns([1.2, 1.2, 0.9])
+                grp_col = g1.selectbox("Group by", cat_col_names, key="dash_grp_col")
+                agg_num = g2.selectbox("Measure", num_col_names, key="dash_agg_num")
+                agg_fn = g3.selectbox("Aggregate", ["mean", "median", "sum", "count"], key="dash_agg_fn")
+
+                tmp = filtered[[grp_col, agg_num]].copy()
+                tmp[agg_num] = pd.to_numeric(tmp[agg_num], errors="coerce")
+                grouped = (
+                    tmp.dropna(subset=[grp_col])
+                    .groupby(grp_col, as_index=False)[agg_num]
+                    .agg(agg_fn)
+                    .sort_values(agg_num, ascending=False)
+                    .head(12)
+                )
+                fig_grp = go.Figure(
+                    go.Bar(
+                        x=grouped[grp_col].astype(str),
+                        y=grouped[agg_num],
+                        marker_color=BLUE,
+                        text=[_fmt_metric(float(v), 2) for v in grouped[agg_num]],
+                        textposition="auto",
+                    )
+                )
+                fig_grp.update_layout(**_chart_layout(f"{agg_fn.title()} {agg_num} by {grp_col}", height=310))
+                st.plotly_chart(fig_grp, width="stretch", alt=f"Bar chart showing {agg_fn} of {agg_num} grouped by {grp_col}")
+            else:
+                st.info("Need both categorical and numeric columns for group-by comparison.")
+
+    with row1_r:
+        with st.container(border=True):
+            if num_col_names:
+                dist_col = st.selectbox("Distribution column", num_col_names, key="dash_dist_num")
+                series = pd.to_numeric(filtered[dist_col], errors="coerce").dropna()
+                fig_hist = go.Figure()
+                fig_hist.add_histogram(x=series, nbinsx=20, marker_color=BLUE, opacity=0.88, name="Count")
+                mean_val = float(series.mean()) if len(series) else 0
+                fig_hist.add_vline(
+                    x=mean_val,
+                    line_dash="dash",
+                    line_color=AMBER,
+                    annotation_text=f"mean {mean_val:,.1f}",
+                )
+                fig_hist.update_layout(**_chart_layout(f"Distribution of {dist_col}", height=310, xaxis_title=dist_col, yaxis_title="Rows"))
+                st.plotly_chart(fig_hist, width="stretch", alt=f"Histogram showing distribution and mean of {dist_col}")
+            else:
+                st.info("No numeric columns available for distribution plotting.")
+
+    # Row 2 of charts: Category Breakdown + 2D Scatter Explorer
+    row2_l, row2_r = st.columns(2)
+    with row2_l:
+        with st.container(border=True):
+            if cat_col_names:
+                bd_col = st.selectbox("Category breakdown", cat_col_names, key="dash_bd_col")
+                vc = filtered[bd_col].dropna().astype(str).value_counts().head(10)
+                total_vc = max(int(vc.sum()), 1)
+                fig_bd = go.Figure(
+                    go.Bar(
+                        orientation="h",
+                        y=list(reversed(vc.index.tolist())),
+                        x=list(reversed(vc.values.tolist())),
+                        marker_color=BLUE,
+                        text=[f"{v} ({v / total_vc * 100:.1f}%)" for v in reversed(vc.values.tolist())],
+                        textposition="auto",
+                    )
+                )
+                fig_bd.update_layout(**_chart_layout(f"Row count by {bd_col}", height=310, margin={"l": 120, "t": 44, "r": 24, "b": 40}))
+                st.plotly_chart(fig_bd, width="stretch", alt=f"Horizontal bar chart of counts across {bd_col}")
+            else:
+                st.info("No low-cardinality categorical columns found.")
+
+    with row2_r:
+        with st.container(border=True):
+            if len(num_col_names) >= 2:
+                sc1, sc2, sc3 = st.columns(3)
+                x_col = sc1.selectbox("X axis", num_col_names, index=0, key="dash_x")
+                y_col = sc2.selectbox("Y axis", num_col_names, index=1, key="dash_y")
+                c_col = sc3.selectbox("Color by", ["None"] + cat_col_names, key="dash_color")
+                sample_df = filtered if len(filtered) <= 800 else filtered.sample(800, random_state=42)
+                fig_sc = go.Figure()
+                if c_col != "None":
+                    palette = [BLUE, GREEN, AMBER, "#ef4444", "#a1a1aa", "#60a5fa"]
+                    for idx, (lbl, grp) in enumerate(sample_df.groupby(c_col)):
+                        fig_sc.add_scatter(
+                            x=pd.to_numeric(grp[x_col], errors="coerce"),
+                            y=pd.to_numeric(grp[y_col], errors="coerce"),
+                            mode="markers",
+                            name=str(lbl),
+                            marker={"size": 6, "opacity": 0.72, "color": palette[idx % len(palette)]},
+                        )
+                else:
+                    fig_sc.add_scatter(
+                        x=pd.to_numeric(sample_df[x_col], errors="coerce"),
+                        y=pd.to_numeric(sample_df[y_col], errors="coerce"),
+                        mode="markers",
+                        marker={"size": 6, "opacity": 0.72, "color": BLUE},
+                    )
+                fig_sc.update_layout(**_chart_layout(f"{y_col} vs {x_col}", height=310, xaxis_title=x_col, yaxis_title=y_col))
+                st.plotly_chart(fig_sc, width="stretch", alt=f"Scatter plot comparing {y_col} against {x_col}")
+            else:
+                st.info("Need at least two numeric columns for scatter exploration.")
+
+# ---------------------------------------------------------------------------
+# 2. ANALYZE (Schema, Preview, Quality, Statistics, Correlations)
+# ---------------------------------------------------------------------------
+elif section == "Analyze":
     tab = st.segmented_control(
         "Analysis view",
         ["Overview", "Data preview", "Data quality", "Statistics", "Correlations"],
@@ -271,61 +527,34 @@ if section == "Analyze":
         )
         left, right = st.columns([3, 2])
         with left:
-            st.dataframe(
-                schema_df,
-                hide_index=True,
-                width="stretch",
-                alt="Dataset column schema with inferred types, missing percentages, and warning counts",
-            )
+            st.dataframe(schema_df, hide_index=True, width="stretch", alt="Dataset column schema summary")
         with right:
-            col_pick = st.selectbox(
-                "Inspect column distribution",
-                [c.name for c in profile.columns],
-                key="dist_col",
-            )
+            col_pick = st.selectbox("Inspect column", [c.name for c in profile.columns], key="dist_col")
             col_prof = next(c for c in profile.columns if c.name == col_pick)
             fig = go.Figure()
             if col_prof.histogram:
-                fig.add_bar(
-                    x=[b.label for b in col_prof.histogram],
-                    y=[b.count for b in col_prof.histogram],
-                )
-                fig.update_layout(title=f"{col_pick} distribution", xaxis_title="Range", yaxis_title="Rows", height=320)
+                fig.add_bar(x=[b.label for b in col_prof.histogram], y=[b.count for b in col_prof.histogram], marker_color=BLUE)
+                fig.update_layout(**_chart_layout(f"{col_pick} distribution", height=320, xaxis_title="Range", yaxis_title="Rows"))
             elif col_prof.top_values:
                 tv = list(reversed(col_prof.top_values))
-                fig.add_bar(x=[v.count for v in tv], y=[v.value for v in tv], orientation="h")
-                fig.update_layout(title=f"Top values: {col_pick}", xaxis_title="Rows", height=320)
+                fig.add_bar(x=[v.count for v in tv], y=[v.value for v in tv], orientation="h", marker_color=BLUE)
+                fig.update_layout(**_chart_layout(f"Top values: {col_pick}", height=320, margin={"l": 110, "t": 44, "r": 20, "b": 40}))
             st.plotly_chart(fig, width="stretch", alt=f"Distribution chart for {col_pick}")
 
     elif tab == "Data preview":
-        st.dataframe(
-            df.head(200),
-            width="stretch",
-            alt="Read-only preview of the first 200 rows of the uploaded dataset",
-        )
+        st.dataframe(df.head(250), width="stretch", alt="Read-only preview of first 250 dataset rows")
 
     elif tab == "Data quality":
         if not profile.warnings:
             st.success("No structural quality warnings flagged.", title="Clean schema")
         else:
             for w in profile.warnings:
-                if w.severity == "error":
-                    st.error(w.message)
-                elif w.severity == "warning":
-                    st.warning(w.message)
-                else:
-                    st.info(w.message)
+                (st.error if w.severity == "error" else st.warning if w.severity == "warning" else st.info)(w.message)
         missing_cols = [c for c in profile.columns if c.missing_count > 0]
         if missing_cols:
-            fig = go.Figure(
-                go.Bar(
-                    x=[c.name for c in missing_cols],
-                    y=[c.missing_percent for c in missing_cols],
-                    marker_color="#eab308",
-                )
-            )
-            fig.update_layout(title="Missing values by column (%)", yaxis_title="Missing %", height=300)
-            st.plotly_chart(fig, width="stretch", alt="Bar chart of missing value percentages by column")
+            fig = go.Figure(go.Bar(x=[c.name for c in missing_cols], y=[c.missing_percent for c in missing_cols], marker_color=AMBER))
+            fig.update_layout(**_chart_layout("Missing values by column (%)", height=300, yaxis_title="Missing %"))
+            st.plotly_chart(fig, width="stretch", alt="Missing value percentage by column")
 
     elif tab == "Statistics":
         num_rows = [
@@ -344,21 +573,16 @@ if section == "Analyze":
             if c.numeric_stats is not None
         ]
         if num_rows:
-            st.dataframe(
-                pd.DataFrame(num_rows),
-                hide_index=True,
-                width="stretch",
-                alt="Descriptive quartile statistics for numeric columns",
-            )
+            st.dataframe(pd.DataFrame(num_rows), hide_index=True, width="stretch", alt="Descriptive quartile statistics")
         else:
-            st.info("No numeric columns found for summary statistics.")
+            st.info("No numeric columns found.")
 
     elif tab == "Correlations":
         corr = compute_correlation_matrix(df)
         if len(corr["columns"]) < 2:
-            st.info("At least two numeric columns are required to compute Pearson correlations.")
+            st.info("At least two numeric columns are required for Pearson correlations.")
         else:
-            c1, c2 = st.columns([3, 1.5])
+            c1, c2 = st.columns([3, 1.4])
             with c1:
                 fig = go.Figure(
                     go.Heatmap(
@@ -367,31 +591,26 @@ if section == "Analyze":
                         y=corr["columns"],
                         zmin=-1,
                         zmax=1,
-                        colorscale=[[0, "#d97706"], [0.5, "#18181b"], [1, "#3b82f6"]],
+                        colorscale=[[0, "#b45309"], [0.5, DARK_BG], [1, BLUE]],
                         text=[["" if v is None else f"{v:.2f}" for v in row] for row in corr["matrix"]],
                         texttemplate="%{text}",
                     )
                 )
-                fig.update_layout(title="Numeric Pearson correlation matrix", height=420, yaxis_autorange="reversed")
+                fig.update_layout(**_chart_layout("Numeric Pearson correlation matrix", height=420, yaxis_autorange="reversed", margin={"l": 110, "t": 44, "r": 20, "b": 80}))
                 st.plotly_chart(fig, width="stretch", alt="Pearson correlation heatmap across numeric columns")
             with c2:
                 st.subheader("Strong pairs (|r| ≥ 0.65)")
                 if not corr["strong_pairs"]:
-                    st.success("No strongly correlated numeric pairs detected.")
+                    st.success("No strongly correlated pairs detected.")
                 else:
-                    st.dataframe(
-                        pd.DataFrame(corr["strong_pairs"]),
-                        hide_index=True,
-                        width="stretch",
-                        alt="Table of strongly correlated numeric column pairs",
-                    )
+                    st.dataframe(pd.DataFrame(corr["strong_pairs"]), hide_index=True, width="stretch", alt="Strongly correlated numeric pairs")
 
 # ---------------------------------------------------------------------------
-# 2. PREPARATION
+# 3. PREPARATION
 # ---------------------------------------------------------------------------
 elif section == "Preparation":
     st.subheader("Data preparation preview")
-    st.caption("Proposed transforms never alter your raw file. Learned transforms fit strictly inside each CV training fold.")
+    st.caption("Raw uploads stay untouched. Learned transforms fit strictly inside each CV training fold.")
     prep_dict = dict(st.session_state.dp_prep)
     c_left, c_mid, c_right = st.columns([1.1, 1.8, 1.1])
     with c_left:
@@ -400,9 +619,9 @@ elif section == "Preparation":
         cat_imp = st.selectbox("Categorical imputation", ["most_frequent", "constant"], index=["most_frequent", "constant"].index(prep_dict["categorical_impute"]), key="prep_cat_imp")
         cat_enc = st.selectbox("Categorical encoding", ["onehot", "ordinal"], index=["onehot", "ordinal"].index(prep_dict["categorical_encoding"]), key="prep_cat_enc")
         clip_iqr = st.checkbox("Clip numeric outliers (IQR)", value=prep_dict["outlier_strategy"] == "clip_iqr", key="prep_clip")
-        drop_dups = st.checkbox(f"Remove exact duplicates ({profile.duplicate_row_count} found)", value=prep_dict["drop_duplicates"], key="prep_dups")
+        drop_dups = st.checkbox(f"Remove duplicates ({profile.duplicate_row_count} found)", value=prep_dict["drop_duplicates"], key="prep_dups")
         excluded = st.multiselect(
-            "Exclude columns from training",
+            "Exclude columns",
             [c.name for c in profile.columns if c.name != st.session_state.dp_target],
             default=[c for c in st.session_state.dp_excluded if c != st.session_state.dp_target],
             key="prep_excl",
@@ -432,14 +651,9 @@ elif section == "Preparation":
     with c_mid:
         m1, m2, m3 = st.columns(3)
         m1.metric("Rows", f"{prev.rows_before} → {prev.rows_after}")
-        m2.metric("Missing cells", f"{prev.missing_cells_before} → {prev.missing_cells_after}")
-        m3.metric("Features kept", str(prev.included_feature_count))
-        st.dataframe(
-            pd.DataFrame(prev.preview_rows_after),
-            hide_index=True,
-            width="stretch",
-            alt="Preview of the first 10 rows after proposed preparation steps",
-        )
+        m2.metric("Missing", f"{prev.missing_cells_before} → {prev.missing_cells_after}")
+        m3.metric("Features", str(prev.included_feature_count))
+        st.dataframe(pd.DataFrame(prev.preview_rows_after), hide_index=True, width="stretch", alt="Preview of rows after proposed preparation")
     with c_right:
         st.markdown("**Proposed steps**")
         for ev in prev.explanation_events:
@@ -448,11 +662,11 @@ elif section == "Preparation":
                 st.caption(ev["detail"])
 
 # ---------------------------------------------------------------------------
-# 3. AUTOML EXPERIMENT
+# 4. AUTOML EXPERIMENT
 # ---------------------------------------------------------------------------
-elif section == "AutoML Experiment":
+elif section == "AutoML":
     st.subheader("Configure experiment")
-    st.caption("Target selection is mandatory. Model selection uses cross-validation scores only; holdout stays untouched.")
+    st.caption("Target selection is mandatory. Selection uses CV metrics only; holdout remains untouched.")
     mode = st.segmented_control("Mode", ["Automatic", "Custom"], default="Automatic", key="exp_mode")
     options = ["— Select target —"] + [c.name for c in profile.columns]
     default_idx = options.index(st.session_state.dp_target) if st.session_state.dp_target in options else 0
@@ -471,7 +685,7 @@ elif section == "AutoML Experiment":
         st.stop()
 
     c1, c2, c3, c4 = st.columns(4)
-    task_type = c1.selectbox("Task type", ["classification", "regression"], index=0 if tc.suggested_task == "classification" else 1, key="exp_task")
+    task_type = c1.selectbox("Task", ["classification", "regression"], index=0 if tc.suggested_task == "classification" else 1, key="exp_task")
     metric_opts = (
         ["f1", "accuracy", "balanced_accuracy", "roc_auc", "precision", "recall"]
         if task_type == "classification"
@@ -518,33 +732,40 @@ elif section == "AutoML Experiment":
             )
             exp = MANAGER.create_and_start(cfg, synchronous=True)
             st.session_state.dp_experiment_id = exp.experiment_id
+            st.session_state.dp_pred_history = []
+            st.session_state.dp_pred_inputs = _fill_defaults(profile.columns, exp.config.included_features or [])
         if exp.status == "COMPLETED":
-            st.success(f"Completed experiment `{exp.experiment_id}` — selected **{exp.selected_model_name}** by CV `{exp.primary_metric}`.")
+            st.success(f"Completed `{exp.experiment_id}` — selected **{exp.selected_model_name}** by CV `{exp.primary_metric}`.")
         else:
             st.error(exp.error_message or "Experiment failed.", title=f"Status: {exp.status}")
 
-    if active_exp_id or st.session_state.dp_experiment_id:
-        last_exp_id = st.session_state.dp_experiment_id
-        last_exp = MANAGER.get_experiment(last_exp_id)
+    if st.session_state.dp_experiment_id:
+        last_exp = MANAGER.get_experiment(st.session_state.dp_experiment_id)
         if last_exp.status == "COMPLETED":
             with st.container(border=True):
-                st.markdown(f"**Latest completed run:** `{last_exp.experiment_id}` — **{last_exp.selected_model_name}**")
+                st.markdown(f"**Completed run:** `{last_exp.experiment_id}` · **{last_exp.selected_model_name}**")
                 j1, j2, j3 = st.columns(3)
                 j1.button("Open Results & Predict", type="primary", width="stretch", key="jump_results", on_click=_go_to, args=("Results & Predict",))
                 j2.button("Open Explanations", width="stretch", key="jump_expl", on_click=_go_to, args=("Explanations",))
                 j3.button("Open Notebook & Exports", width="stretch", key="jump_nb", on_click=_go_to, args=("Notebook & Exports",))
 
 # ---------------------------------------------------------------------------
-# 4. RESULTS & PREDICT
+# 5. RESULTS & DYNAMIC PREDICTION STUDIO
 # ---------------------------------------------------------------------------
 elif section == "Results & Predict":
     if not active_exp_id:
-        st.info("Run an experiment under **AutoML Experiment** to view leaderboards and live predictions.")
+        st.info("Train an experiment under **AutoML** to inspect leaderboards and launch Prediction Studio.")
         st.stop()
+
     exp = MANAGER.get_experiment(active_exp_id)
     winner = next((m for m in exp.models if m.selected), None)
-    st.subheader(f"Results — experiment `{exp.experiment_id}`")
-    st.caption(f"{exp.validation_strategy} · seed `{exp.config.random_seed}` · Selection used CV only (holdout untouched).")
+    view_mode = st.segmented_control(
+        "Results section",
+        ["Prediction Studio", "Leaderboard & Diagnostics"],
+        default="Leaderboard & Diagnostics",
+        key="res_subview",
+    )
+
     if winner:
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Selected (CV)", winner.display_name)
@@ -552,100 +773,247 @@ elif section == "Results & Predict":
         m3.metric(f"Holdout {exp.primary_metric}", _fmt_metric(winner.holdout_metrics[exp.primary_metric].value))
         m4.metric("Train / Holdout", f"{exp.train_row_count} / {exp.holdout_row_count}")
 
-    lb_rows = []
-    for m in exp.models:
-        cv_p = m.validation_metrics.get(exp.primary_metric)
-        hd_p = m.holdout_metrics.get(exp.primary_metric)
-        lb_rows.append(
-            {
-                "Model": m.display_name + (" ★" if m.selected else ""),
-                "Status": m.status,
-                f"CV {exp.primary_metric}": _fmt_metric(cv_p.value if cv_p else None),
-                "CV std": _fmt_metric(cv_p.std if cv_p else None, 3),
-                f"Holdout {exp.primary_metric}": _fmt_metric(hd_p.value if hd_p else None) if m.selected else "—",
-                "Time (ms)": round(m.fit_duration_ms),
-            }
-        )
-    st.dataframe(pd.DataFrame(lb_rows), hide_index=True, width="stretch", alt="Model leaderboard separating cross-validation and holdout metrics")
-
-    completed = [m for m in exp.models if m.status == "completed" and m.validation_metrics.get(exp.primary_metric) and m.validation_metrics[exp.primary_metric].value is not None]
-    left, right = st.columns(2)
-    with left:
-        rev = list(reversed(completed))
-        fig = go.Figure(
-            go.Bar(
-                orientation="h",
-                y=[m.display_name for m in rev],
-                x=[m.validation_metrics[exp.primary_metric].value for m in rev],
-                error_x={"type": "data", "array": [m.validation_metrics[exp.primary_metric].std or 0 for m in rev]},
-                marker_color=["#3b82f6" if m.selected else "#71717a" for m in rev],
+    if view_mode == "Leaderboard & Diagnostics":
+        st.caption(f"{exp.validation_strategy} · seed `{exp.config.random_seed}` · Holdout scores are never used for selection.")
+        lb_rows = []
+        for m in exp.models:
+            cv_p = m.validation_metrics.get(exp.primary_metric)
+            hd_p = m.holdout_metrics.get(exp.primary_metric)
+            lb_rows.append(
+                {
+                    "Model": m.display_name + (" ★" if m.selected else ""),
+                    "Status": m.status,
+                    f"CV {exp.primary_metric}": _fmt_metric(cv_p.value if cv_p else None),
+                    "CV std": _fmt_metric(cv_p.std if cv_p else None, 3),
+                    f"Holdout {exp.primary_metric}": _fmt_metric(hd_p.value if hd_p else None) if m.selected else "—",
+                    "Time (ms)": round(m.fit_duration_ms),
+                }
             )
-        )
-        fig.update_layout(title=f"CV {exp.primary_metric} (mean ± std)", height=320, margin={"l": 180})
-        st.plotly_chart(fig, width="stretch", alt="Horizontal bar chart comparing model cross-validation scores")
-    with right:
-        if exp.confusion_matrix:
-            cm = exp.confusion_matrix
-            fig2 = go.Figure(
-                go.Heatmap(
-                    z=cm.matrix,
-                    x=[f"Pred: {l}" for l in cm.labels],
-                    y=[f"True: {l}" for l in cm.labels],
-                    colorscale=[[0, "#18181b"], [1, "#3b82f6"]],
-                    text=[[str(v) for v in r] for r in cm.matrix],
-                    texttemplate="%{text}",
-                    showscale=False,
+        st.dataframe(pd.DataFrame(lb_rows), hide_index=True, width="stretch", alt="Model leaderboard separating CV and holdout metrics")
+
+        completed = [m for m in exp.models if m.status == "completed" and m.validation_metrics.get(exp.primary_metric) and m.validation_metrics[exp.primary_metric].value is not None]
+        left, right = st.columns(2)
+        with left:
+            with st.container(border=True):
+                rev = list(reversed(completed))
+                fig = go.Figure(
+                    go.Bar(
+                        orientation="h",
+                        y=[m.display_name for m in rev],
+                        x=[m.validation_metrics[exp.primary_metric].value for m in rev],
+                        error_x={"type": "data", "array": [m.validation_metrics[exp.primary_metric].std or 0 for m in rev]},
+                        marker_color=[BLUE if m.selected else MUTED for m in rev],
+                    )
                 )
-            )
-            fig2.update_layout(title="Holdout confusion matrix", height=320, yaxis_autorange="reversed")
-            st.plotly_chart(fig2, width="stretch", alt="Holdout confusion matrix heatmap")
-        elif exp.regression_diagnostic:
-            rd = exp.regression_diagnostic
-            fig2 = go.Figure(go.Scatter(x=rd.actual, y=rd.predicted, mode="markers", marker_color="#3b82f6"))
-            fig2.update_layout(title="Actual vs predicted (holdout)", xaxis_title="Actual", yaxis_title="Predicted", height=320)
-            st.plotly_chart(fig2, width="stretch", alt="Actual versus predicted scatter plot on holdout rows")
+                fig.update_layout(**_chart_layout(f"CV {exp.primary_metric} (mean ± std)", height=320, margin={"l": 180, "t": 44, "r": 20, "b": 40}))
+                st.plotly_chart(fig, width="stretch", alt="Cross-validation score comparison bar chart")
+        with right:
+            with st.container(border=True):
+                if exp.confusion_matrix:
+                    cm = exp.confusion_matrix
+                    fig2 = go.Figure(
+                        go.Heatmap(
+                            z=cm.matrix,
+                            x=[f"Pred: {l}" for l in cm.labels],
+                            y=[f"True: {l}" for l in cm.labels],
+                            colorscale=[[0, DARK_BG], [1, BLUE]],
+                            text=[[str(v) for v in r] for r in cm.matrix],
+                            texttemplate="%{text}",
+                            showscale=False,
+                        )
+                    )
+                    fig2.update_layout(**_chart_layout("Holdout confusion matrix", height=320, yaxis_autorange="reversed"))
+                    st.plotly_chart(fig2, width="stretch", alt="Holdout confusion matrix heatmap")
+                elif exp.regression_diagnostic:
+                    rd = exp.regression_diagnostic
+                    lo, hi = min(min(rd.actual), min(rd.predicted)), max(max(rd.actual), max(rd.predicted))
+                    fig2 = go.Figure()
+                    fig2.add_scatter(x=rd.actual, y=rd.predicted, mode="markers", marker={"color": BLUE, "size": 6, "opacity": 0.78}, name="Holdout")
+                    fig2.add_scatter(x=[lo, hi], y=[lo, hi], mode="lines", line={"color": MUTED, "dash": "dash"}, name="Ideal")
+                    fig2.update_layout(**_chart_layout("Actual vs predicted (holdout)", height=320, xaxis_title="Actual", yaxis_title="Predicted", showlegend=False))
+                    st.plotly_chart(fig2, width="stretch", alt="Actual versus predicted scatter plot")
 
-    if exp.feature_importances:
-        fi = list(reversed(exp.feature_importances[:12]))
-        fig3 = go.Figure(go.Bar(orientation="h", x=[i.importance for i in fi], y=[i.feature for i in fi], marker_color="#3b82f6"))
-        fig3.update_layout(title="Permutation feature importance (holdout)", height=300, margin={"l": 150})
-        st.plotly_chart(fig3, width="stretch", alt="Permutation feature importance chart")
+        if exp.feature_importances:
+            with st.container(border=True):
+                fi = list(reversed(exp.feature_importances[:12]))
+                fig3 = go.Figure(go.Bar(orientation="h", x=[i.importance for i in fi], y=[i.feature for i in fi], marker_color=BLUE))
+                fig3.update_layout(**_chart_layout("Permutation feature importance (holdout)", height=300, margin={"l": 150, "t": 44, "r": 20, "b": 40}))
+                st.plotly_chart(fig3, width="stretch", alt="Permutation feature importance bar chart")
 
-    # Live prediction form
-    pipe_art = next((a for a in exp.artifacts if a.kind == "pipeline"), None)
-    if pipe_art and exp.status == "COMPLETED":
-        st.divider()
-        st.subheader("Try live prediction")
-        with st.form("predict_form"):
-            inputs: dict[str, Any] = {}
-            cols = st.columns(3)
-            for idx, feat in enumerate(exp.config.included_features or []):
-                col_p = next((c for c in profile.columns if c.name == feat), None)
-                with cols[idx % 3]:
-                    if col_p and col_p.inferred_type == "numeric":
-                        default_val = str(col_p.numeric_stats.median) if col_p.numeric_stats and col_p.numeric_stats.median is not None else ""
-                    elif col_p and col_p.top_values:
-                        default_val = col_p.top_values[0].value
+    else:
+        # ---- DYNAMIC PREDICTION STUDIO ----
+        pipe_art = next((a for a in exp.artifacts if a.kind == "pipeline"), None)
+        if not pipe_art or exp.status != "COMPLETED":
+            st.warning("Fitted pipeline artifact is not ready yet.")
+            st.stop()
+        pipe_path = Path(STORAGE.load_artifact_index(pipe_art.artifact_id)["path"])
+        pipeline = joblib.load(pipe_path)
+        features = exp.config.included_features or []
+
+        pred_mode = st.segmented_control(
+            "Prediction mode",
+            ["Single scenario", "Batch CSV upload"],
+            default="Single scenario",
+            key="pred_studio_mode",
+        )
+
+        if pred_mode == "Batch CSV upload":
+            with st.container(border=True):
+                st.markdown("**Batch inference on raw CSV**")
+                st.caption(f"Upload a CSV containing raw feature columns: `{', '.join(features)}` (no manual scaling or encoding needed).")
+                batch_file = st.file_uploader("Upload CSV for batch predictions", type=["csv"], key="batch_pred_csv")
+                if batch_file is not None:
+                    bdf = pd.read_csv(batch_file)
+                    missing_req = [f for f in features if f not in bdf.columns]
+                    if missing_req:
+                        st.error(f"Missing required column(s): {', '.join(missing_req)}")
                     else:
-                        default_val = ""
-                    inputs[feat] = st.text_input(feat, value=default_val, key=f"pred_{feat}")
-            submitted = st.form_submit_button("Predict", type="primary")
-        if submitted:
-            pipe_path = Path(STORAGE.load_artifact_index(pipe_art.artifact_id)["path"])
-            pipeline = joblib.load(pipe_path)
-            frame = pd.DataFrame([{k: (None if v == "" else v) for k, v in inputs.items()}])
-            pre = pipeline.named_steps.get("preprocessor")
-            if pre is not None:
-                for name, _, tcols in pre.transformers_:
-                    if name.startswith("num_"):
-                        for tc in tcols:
-                            if tc in frame.columns:
-                                frame[tc] = pd.to_numeric(frame[tc], errors="coerce")
-            pred = pipeline.predict(frame)[0]
-            st.success(f"Predicted **{exp.config.target_column}**: `{pred}`")
+                        frame = _prepare_prediction_frame(pipeline, bdf[features])
+                        preds = pipeline.predict(frame)
+                        out_df = bdf.copy()
+                        out_df[f"predicted_{exp.config.target_column}"] = preds
+                        st.success(f"Generated {len(out_df):,} predictions using **{exp.selected_model_name}**.")
+                        st.dataframe(out_df.head(100), width="stretch", alt="Batch prediction preview table")
+                        safe_csv = out_df.map(neutralize_csv_cell).to_csv(index=False).encode("utf-8")
+                        st.download_button(
+                            "Download predictions.csv",
+                            data=safe_csv,
+                            file_name=f"predictions_{exp.experiment_id}.csv",
+                            mime="text/csv",
+                            type="primary",
+                            key="dl_batch_preds",
+                        )
+        else:
+            # Ensure defaults exist
+            if not st.session_state.dp_pred_inputs:
+                st.session_state.dp_pred_inputs = _fill_defaults(profile.columns, features)
+
+            # Quick preset toolbar
+            p1, p2, p3, _ = st.columns([1.2, 1.3, 1.1, 1.4])
+            if p1.button(":material/tune: Fill medians / modes", width="stretch", key="preset_defaults"):
+                st.session_state.dp_actual_hint = None
+                _sync_pred_widget_keys(_fill_defaults(profile.columns, features))
+                st.rerun()
+            if p2.button(":material/shuffle: Load real sample row", width="stretch", key="preset_random"):
+                row = df.sample(1).iloc[0]
+                vals = {f: ("" if pd.isna(row[f]) else str(row[f])) for f in features}
+                st.session_state.dp_actual_hint = None if pd.isna(row[exp.config.target_column]) else str(row[exp.config.target_column])
+                _sync_pred_widget_keys(vals)
+                st.rerun()
+            if p3.button(":material/backspace: Clear all", width="stretch", key="preset_clear"):
+                st.session_state.dp_actual_hint = None
+                _sync_pred_widget_keys({f: "" for f in features})
+                st.rerun()
+
+            col_form, col_out = st.columns([1.45, 1.05], gap="large")
+            col_map = {c.name: c for c in profile.columns}
+            with col_form:
+                with st.container(border=True):
+                    st.markdown("**Input scenario**  \n" + ":gray[Leave any field blank to test fold-fitted imputation, or enter an unseen category.]")
+                    with st.form("studio_predict_form"):
+                        inputs: dict[str, Any] = {}
+                        grid = st.columns(2)
+                        for idx, feat in enumerate(features):
+                            cp = col_map.get(feat)
+                            cur_val = st.session_state.dp_pred_inputs.get(feat, "")
+                            with grid[idx % 2]:
+                                inputs[feat] = st.text_input(
+                                    f"{feat} ({cp.inferred_type if cp else 'raw'})",
+                                    value=cur_val,
+                                    key=f"pred_{feat}",
+                                    help="Blank value triggers fold-fitted imputation.",
+                                )
+                        submitted = st.form_submit_button(":material/bolt: Run live prediction", type="primary", width="stretch")
+
+            with col_out:
+                with st.container(border=True):
+                    st.markdown("**Prediction output**")
+                    if submitted:
+                        st.session_state.dp_pred_inputs = dict(inputs)
+                        raw = pd.DataFrame([{k: (None if v == "" else v) for k, v in inputs.items()}])
+                        frame = _prepare_prediction_frame(pipeline, raw)
+                        raw_pred = pipeline.predict(frame)[0]
+                        pred_val = raw_pred.item() if hasattr(raw_pred, "item") else raw_pred
+
+                        probs_list: list[tuple[str, float]] = []
+                        if exp.config.task_type == "classification" and hasattr(pipeline, "predict_proba"):
+                            try:
+                                p_arr = pipeline.predict_proba(frame)[0]
+                                classes = list(pipeline.named_steps["model"].classes_)
+                                probs_list = sorted(
+                                    [(str(c), float(p)) for c, p in zip(classes, p_arr)],
+                                    key=lambda x: x[1],
+                                    reverse=True,
+                                )
+                            except Exception:
+                                probs_list = []
+
+                        st.session_state.dp_last_pred = {
+                            "value": round(float(pred_val), 4) if exp.config.task_type == "regression" else str(pred_val),
+                            "probs": probs_list,
+                            "actual_hint": st.session_state.dp_actual_hint,
+                        }
+                        # Record into live session history
+                        rec: dict[str, Any] = {
+                            "Prediction": st.session_state.dp_last_pred["value"],
+                            "Top prob": f"{probs_list[0][1] * 100:.1f}%" if probs_list else "—",
+                            "Actual (if sampled)": st.session_state.dp_actual_hint or "—",
+                        }
+                        for f in features[:4]:
+                            rec[f] = inputs[f] or "null"
+                        st.session_state.dp_pred_history = [rec] + st.session_state.dp_pred_history[:9]
+
+                    last = st.session_state.get("dp_last_pred")
+                    if not last:
+                        st.info("Adjust any feature on the left and click **Run live prediction**.")
+                    else:
+                        display_val = _fmt_metric(float(last["value"]), 2) if exp.config.task_type == "regression" else str(last["value"])
+                        st.metric(
+                            f"Predicted {exp.config.target_column}",
+                            display_val,
+                            delta=f"Actual sample: {last['actual_hint']}" if last.get("actual_hint") else None,
+                        )
+                        if exp.config.task_type == "classification" and last["probs"]:
+                            labels = [p[0] for p in reversed(last["probs"])]
+                            pcts = [round(p[1] * 100, 1) for p in reversed(last["probs"])]
+                            fig_p = go.Figure(
+                                go.Bar(
+                                    orientation="h",
+                                    y=labels,
+                                    x=pcts,
+                                    marker_color=[BLUE if i == len(labels) - 1 else MUTED for i in range(len(labels))],
+                                    text=[f"{v:.1f}%" for v in pcts],
+                                    textposition="auto",
+                                )
+                            )
+                            fig_p.update_layout(**_chart_layout("Class probabilities (%)", height=max(190, len(labels) * 44 + 80), xaxis_range=[0, 100], margin={"l": 80, "t": 38, "r": 20, "b": 34}))
+                            st.plotly_chart(fig_p, width="stretch", alt="Predicted class probability bar chart")
+                        elif exp.config.task_type == "regression" and winner and winner.holdout_metrics.get("rmse") and winner.holdout_metrics["rmse"].value is not None:
+                            rmse = float(winner.holdout_metrics["rmse"].value)
+                            v = float(last["value"])
+                            fig_band = go.Figure(
+                                go.Bar(
+                                    x=[v],
+                                    y=["Estimate"],
+                                    orientation="h",
+                                    marker_color=BLUE,
+                                    error_x={"type": "data", "array": [rmse], "color": AMBER},
+                                )
+                            )
+                            fig_band.update_layout(**_chart_layout(f"Predicted value ± holdout RMSE ({_fmt_metric(rmse, 1)})", height=160, margin={"l": 80, "t": 38, "r": 24, "b": 36}))
+                            st.plotly_chart(fig_band, width="stretch", alt="Regression estimate with holdout RMSE error bar")
+
+            if st.session_state.dp_pred_history:
+                st.markdown("**Recent session predictions**")
+                st.dataframe(
+                    pd.DataFrame(st.session_state.dp_pred_history),
+                    hide_index=True,
+                    width="stretch",
+                    alt="History of recent live predictions in this session",
+                )
 
 # ---------------------------------------------------------------------------
-# 5. EXPLANATIONS
+# 6. EXPLANATIONS
 # ---------------------------------------------------------------------------
 elif section == "Explanations":
     if not active_exp_id:
@@ -653,7 +1021,7 @@ elif section == "Explanations":
         st.stop()
     events = MANAGER.get_events(active_exp_id)
     st.subheader("Execution event log & explanations")
-    st.caption("Rendered strictly from recorded backend OperationEvent payloads — never invented.")
+    st.caption("Rendered strictly from recorded OperationEvent payloads — never invented.")
     for ev in events:
         with st.container(border=True):
             st.markdown(f"**#{ev.sequence} {ev.title}** · `{ev.status}` · {ev.duration_ms:.0f} ms")
@@ -670,7 +1038,7 @@ elif section == "Explanations":
                 )
 
 # ---------------------------------------------------------------------------
-# 6. NOTEBOOK & EXPORTS
+# 7. NOTEBOOK & EXPORTS
 # ---------------------------------------------------------------------------
 elif section == "Notebook & Exports":
     if not active_exp_id:
@@ -682,7 +1050,7 @@ elif section == "Notebook & Exports":
     nb_bytes = json.dumps(nb, indent=2).encode("utf-8")
 
     st.subheader("Exports & standalone notebook")
-    st.warning("Security notice: joblib/pickle files are executable serialization formats. Load only artifacts from trusted sources.", title="Trusted-source warning")
+    st.warning("joblib/pickle files are executable serialization formats. Load only artifacts from trusted sources.", title="Security notice")
 
     dl_cols = st.columns(5)
     with dl_cols[0]:
