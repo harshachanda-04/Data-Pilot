@@ -59,13 +59,6 @@ Open `http://127.0.0.1:5174/`. (If ports `8000` / `5173` are free, you can omit 
 .\backend\.venv\Scripts\python.exe scripts\create_sample_data.py
 ```
 
-## Deploy Frontend on Vercel
-
-1. Go to [vercel.com/new](https://vercel.com/new) and import `harshachanda-04/Data-Pilot`.
-2. Set **Root Directory** to `frontend` (uses [frontend/vercel.json](frontend/vercel.json) — build command `npm run build`, output directory `dist`).
-3. Host the FastAPI backend (`backend/`) on a Python host (e.g. Render, Railway, or Fly.io) with `DATAPILOT_CORS_ORIGINS` set to your Vercel URL.
-4. Add environment variable **`VITE_API_BASE`** in Vercel pointing to your deployed backend URL (e.g. `https://datapilot-api.onrender.com`), then deploy.
-
 ## REST API highlights (`/api/v1`)
 
 - `GET /health` · `GET /api/v1/models`
