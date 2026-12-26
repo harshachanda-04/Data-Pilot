@@ -12,6 +12,7 @@ import joblib
 import pandas as pd
 
 from app.core.errors import AppError
+from app.ml.dashboard_html import build_training_dashboard_html
 from app.ml.experiment_runner import ExperimentManager
 from app.ml.model_registry import list_model_catalog
 from app.ml.notebook_export import build_notebook_dict
@@ -104,6 +105,19 @@ def get_experiment_leaderboard(
         "regression_diagnostic": exp.regression_diagnostic.model_dump() if exp.regression_diagnostic else None,
         "feature_importances": [f.model_dump() for f in exp.feature_importances],
     }
+
+
+@router.get("/experiments/{experiment_id}/dashboard")
+def get_experiment_dashboard(
+    experiment_id: str,
+    manager: ExperimentManager = Depends(get_manager),
+) -> Response:
+    exp = manager.get_experiment(experiment_id)
+    events = manager.get_events(experiment_id)
+    return Response(
+        content=build_training_dashboard_html(exp, events),
+        media_type="text/html; charset=utf-8",
+    )
 
 
 @router.get("/experiments/{experiment_id}/notebook")

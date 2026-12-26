@@ -297,6 +297,17 @@ def test_correlations_live_predict_and_delete_experiment(client: TestClient) -> 
     assert "application/x-ipynb+json" in nb_dl.headers["content-type"]
     assert ".ipynb" in nb_dl.headers["content-disposition"]
 
+    dash = client.get(f"/api/v1/experiments/{eid}/dashboard")
+    assert dash.status_code == 200
+    assert "text/html" in dash.headers["content-type"]
+    assert "Plain-English Key Takeaways" in dash.text
+    assert "Holdout Confusion Matrix" in dash.text
+
+    # XSS escape sanity check for _safe_json
+    from app.ml.dashboard_html import _safe_json
+    escaped = _safe_json({"col": "</script><script>alert(1)</script>"})
+    assert "</script>" not in escaped
+
     deleted = client.delete(f"/api/v1/experiments/{eid}")
     assert deleted.status_code == 200 and deleted.json()["deleted"] is True
     assert client.get(f"/api/v1/experiments/{eid}").status_code == 404

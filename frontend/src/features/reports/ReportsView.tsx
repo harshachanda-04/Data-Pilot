@@ -73,6 +73,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ experiments, onOpenExp
                 </div>
 
                 <div className="flex flex-wrap gap-2 mt-auto">
+                  <a
+                    href={`/api/v1/experiments/${exp.experiment_id}/dashboard`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="dp-btn dp-btn-primary inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] font-medium"
+                    style={{ backgroundColor: 'var(--primary-bg)', borderColor: 'var(--primary-bg)', color: 'var(--primary-ink)' }}
+                  >
+                    <FileBarChart size={13} /> Open Dashboard
+                  </a>
                   {reportArt && (
                     <a
                       href={api.downloadUrl(reportArt.artifact_id)}

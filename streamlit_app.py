@@ -21,6 +21,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.core.config import Settings  # noqa: E402
 from app.core.errors import AppError  # noqa: E402
+from app.ml.dashboard_html import build_training_dashboard_html  # noqa: E402
 from app.ml.experiment_runner import ExperimentManager  # noqa: E402
 from app.ml.model_registry import list_model_catalog  # noqa: E402
 from app.ml.notebook_export import build_notebook_dict  # noqa: E402
@@ -753,10 +754,33 @@ elif section == "Results & Predict":
     winner = next((m for m in exp.models if m.selected), None)
     view_mode = st.segmented_control(
         "Results section",
-        ["Prediction Studio", "Leaderboard & Diagnostics"],
-        default="Leaderboard & Diagnostics",
+        ["Training Dashboard", "Prediction Studio", "Leaderboard & Diagnostics"],
+        default="Training Dashboard",
         key="res_subview",
     )
+
+    if view_mode == "Training Dashboard":
+        events = MANAGER.get_events(active_exp_id)
+        dash_html = build_training_dashboard_html(exp, events)
+        d_l, d_r = st.columns([3, 1.2], vertical_alignment="center")
+        with d_l:
+            st.caption("Interactive HTML/CSS/JS dashboard generated strictly from your trained experiment's real metrics, confusion matrix / residuals, and feature drivers.")
+        with d_r:
+            st.download_button(
+                "Download dashboard (.html)",
+                data=dash_html.encode("utf-8"),
+                file_name=f"datapilot_{exp.experiment_id}_dashboard.html",
+                mime="text/html",
+                width="stretch",
+                key="dl_dash_html",
+            )
+        st.iframe(
+            dash_html,
+            width="stretch",
+            height="content",
+            alt=f"Interactive training performance dashboard for experiment {exp.experiment_id}",
+        )
+        st.stop()
 
     if winner:
         m1, m2, m3, m4 = st.columns(4)
