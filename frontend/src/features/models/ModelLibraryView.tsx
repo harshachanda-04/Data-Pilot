@@ -11,7 +11,7 @@ export const ModelLibraryView: React.FC = () => {
   const [query, setQuery] = useState('')
 
   useEffect(() => {
-    void api.listModels(undefined, true).then(setModels)
+    void api.listModels(undefined, false).then(setModels)
   }, [])
 
   const families = useMemo(

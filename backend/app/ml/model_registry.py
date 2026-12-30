@@ -142,57 +142,6 @@ class ModelSpec:
     tune_grid: dict[str, list[Any]] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class OptionalModelNotice:
-    key: str
-    display_name: str
-    task_type: str
-    description: str
-    family: str
-    speed: str
-    package: str
-
-
-OPTIONAL_PACKAGES: tuple[OptionalModelNotice, ...] = (
-    OptionalModelNotice(
-        key="lightgbm_clf",
-        display_name="LightGBM",
-        task_type="classification",
-        description="Fast leaf-wise gradient boosted trees with low memory footprint.",
-        family="Boosting",
-        speed="fast",
-        package="lightgbm",
-    ),
-    OptionalModelNotice(
-        key="xgboost_clf",
-        display_name="XGBoost",
-        task_type="classification",
-        description="Regularized gradient boosted decision trees (CPU build).",
-        family="Boosting",
-        speed="medium",
-        package="xgboost",
-    ),
-    OptionalModelNotice(
-        key="lightgbm_reg",
-        display_name="LightGBM Regressor",
-        task_type="regression",
-        description="Fast leaf-wise gradient boosted tree regressor with low memory footprint.",
-        family="Boosting",
-        speed="fast",
-        package="lightgbm",
-    ),
-    OptionalModelNotice(
-        key="xgboost_reg",
-        display_name="XGBoost Regressor",
-        task_type="regression",
-        description="Regularized gradient boosted decision tree regressor (CPU build).",
-        family="Boosting",
-        speed="medium",
-        package="xgboost",
-    ),
-)
-
-
 def _clf_registry() -> list[ModelSpec]:
     # Ordered fast -> medium -> heavy so quick high-value estimators finish first and never starve behind heavy models.
     specs: list[ModelSpec] = [
@@ -640,10 +589,8 @@ def list_models(task_type: str) -> list[ModelSpec]:
 def list_model_catalog(task_type: str | None = None) -> list[dict[str, object]]:
     tasks = [task_type] if task_type else ["classification", "regression"]
     items: list[dict[str, object]] = []
-    present_keys: set[str] = set()
     for t in tasks:
         for spec in list_models(t):
-            present_keys.add(spec.key)
             items.append(
                 {
                     "key": spec.key,
@@ -657,24 +604,6 @@ def list_model_catalog(task_type: str | None = None) -> list[dict[str, object]]:
                     "requires_package": None,
                 }
             )
-    for opt in OPTIONAL_PACKAGES:
-        if opt.key in present_keys:
-            continue
-        if task_type and opt.task_type != task_type:
-            continue
-        items.append(
-            {
-                "key": opt.key,
-                "display_name": opt.display_name,
-                "task_type": opt.task_type,
-                "description": opt.description,
-                "is_baseline": False,
-                "family": opt.family,
-                "speed": opt.speed,
-                "available": False,
-                "requires_package": opt.package,
-            }
-        )
     return items
 
 
