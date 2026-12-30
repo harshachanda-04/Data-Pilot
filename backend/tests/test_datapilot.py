@@ -447,3 +447,57 @@ def test_external_roles_batch_predict_and_model_registry(client: TestClient) -> 
     stages = {v["version"]: v["stage"] for v in after["versions"]}
     assert stages == {1: "archived", 2: "production"}
     assert client.delete(f"/api/v1/registry/models/{mid}").json()["deleted"] is True
+
+
+def test_new_algorithms_tuning_and_binary_curves(client: TestClient) -> None:
+    import time
+
+    catalog = client.get("/api/v1/models?include_unavailable=true").json()
+    clf_keys = {m["key"] for m in catalog if m["task_type"] == "classification" and m["available"]}
+    reg_keys = {m["key"] for m in catalog if m["task_type"] == "regression" and m["available"]}
+    assert {"lightgbm_clf", "xgboost_clf", "gaussian_nb", "extra_trees_clf", "adaboost_clf", "mlp_clf"} <= clf_keys
+    assert {"lightgbm_reg", "xgboost_reg", "elastic_net", "huber_reg", "extra_trees_reg", "knn_reg", "svr_reg", "mlp_reg"} <= reg_keys
+
+    # Train LightGBM + XGBoost (string labels!) + Naive Bayes with quick-tuning enabled
+    ds = client.post("/api/v1/datasets/sample/classification").json()
+    exp_res = client.post(
+        "/api/v1/experiments",
+        json={
+            "dataset_id": ds["dataset_id"],
+            "target_column": "churned",
+            "task_type": "classification",
+            "excluded_features": ["customer_id"],
+            "primary_metric": "f1",
+            "test_size": 0.2,
+            "cv_folds": 3,
+            "random_seed": 42,
+            "mode": "custom",
+            "candidate_models": ["gaussian_nb", "lightgbm_clf", "xgboost_clf"],
+            "compute_budget_seconds": 90,
+            "tune_best_model": True,
+        },
+    )
+    assert exp_res.status_code == 201
+    eid = exp_res.json()["experiment_id"]
+    for _ in range(80):
+        st = client.get(f"/api/v1/experiments/{eid}").json()
+        if st["status"] in ("COMPLETED", "FAILED", "CANCELLED"):
+            break
+        time.sleep(0.25)
+    assert st["status"] == "COMPLETED", st
+    assert all(m["status"] == "completed" for m in st["models"]), st["models"]
+    assert st["roc_curve"] is not None and st["roc_curve"]["score"] is not None
+    assert st["pr_curve"] is not None and st["pr_curve"]["score"] is not None
+    assert st["tuning_summary"] is not None
+    assert "lightgbm" in st["package_versions"] and "xgboost" in st["package_versions"]
+
+    # Notebook export must remain syntactically valid for new libraries/models
+    nb = client.get(f"/api/v1/experiments/{eid}/notebook").json()["notebook"]
+    code_cells = [c for c in nb["cells"] if c["cell_type"] == "code"]
+    for cell in code_cells:
+        src = "".join(cell["source"])
+        if "!pip install" in src:
+            assert "lightgbm" in src and "xgboost-cpu" in src
+            continue
+        compile(src, "<notebook-cell>", "exec")
+

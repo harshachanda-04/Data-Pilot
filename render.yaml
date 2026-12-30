@@ -18,4 +18,4 @@ services:
       - key: DATAPILOT_MAX_ROWS
         value: "20000"
       - key: DATAPILOT_DEFAULT_BUDGET_SECONDS
-        value: "45"
+        value: "120"

@@ -20,7 +20,7 @@ class Settings:
     max_rows: int = field(default_factory=lambda: int(os.getenv("DATAPILOT_MAX_ROWS", "50000")))
     max_cols: int = field(default_factory=lambda: int(os.getenv("DATAPILOT_MAX_COLS", "200")))
     default_budget_seconds: int = field(
-        default_factory=lambda: int(os.getenv("DATAPILOT_DEFAULT_BUDGET_SECONDS", "60"))
+        default_factory=lambda: int(os.getenv("DATAPILOT_DEFAULT_BUDGET_SECONDS", "120"))
     )
     cors_origins: tuple[str, ...] = field(
         default_factory=lambda: tuple(

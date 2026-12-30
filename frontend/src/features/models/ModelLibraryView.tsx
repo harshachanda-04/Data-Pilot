@@ -7,32 +7,58 @@ import type { ModelCatalogItem, TaskType } from '../../types/api'
 export const ModelLibraryView: React.FC = () => {
   const [models, setModels] = useState<ModelCatalogItem[]>([])
   const [filter, setFilter] = useState<'all' | TaskType>('all')
+  const [familyFilter, setFamilyFilter] = useState('all')
   const [query, setQuery] = useState('')
 
   useEffect(() => {
     void api.listModels(undefined, true).then(setModels)
   }, [])
 
+  const families = useMemo(
+    () => ['all', ...Array.from(new Set(models.map((m) => m.family).filter((f): f is string => Boolean(f))))],
+    [models],
+  )
+  const installedCount = useMemo(() => models.filter((m) => m.available !== false).length, [models])
+
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
     return models.filter((m) => {
       if (filter !== 'all' && m.task_type !== filter) return false
+      if (familyFilter !== 'all' && m.family !== familyFilter) return false
       if (!q) return true
       return (
         m.display_name.toLowerCase().includes(q) ||
         m.description.toLowerCase().includes(q) ||
-        m.key.toLowerCase().includes(q)
+        m.key.toLowerCase().includes(q) ||
+        (m.family ?? '').toLowerCase().includes(q)
       )
     })
-  }, [models, filter, query])
+  }, [models, filter, familyFilter, query])
 
   return (
     <div className="space-y-5">
       <SectionHeader
-        title="Model library"
-        subtitle="Inspect every supervised baseline and ensemble estimator available in this local runtime."
+        title={`Model library (${installedCount} installed)`}
+        subtitle="Inspect every supervised baseline, linear, tree, boosting, kernel, and neural estimator available in this runtime."
         action={
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={familyFilter}
+              onChange={(e) => setFamilyFilter(e.target.value)}
+              aria-label="Filter by algorithm family"
+              className="px-2.5 py-1.5 rounded-lg border text-[12.5px]"
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text)',
+              }}
+            >
+              {families.map((f) => (
+                <option key={f} value={f}>
+                  {f === 'all' ? 'All families' : f}
+                </option>
+              ))}
+            </select>
             <div className="relative">
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
               <input
@@ -107,7 +133,12 @@ export const ModelLibraryView: React.FC = () => {
 
               <div className="mt-auto pt-2 flex flex-wrap items-center gap-1.5">
                 <Badge>{m.task_type}</Badge>
-                {m.is_baseline && <Badge tone="neutral">reference baseline</Badge>}
+                {m.family && <Badge tone="neutral">{m.family}</Badge>}
+                {m.speed && (
+                  <Badge tone={m.speed === 'fast' ? 'success' : m.speed === 'medium' ? 'neutral' : 'warning'}>
+                    {m.speed}
+                  </Badge>
+                )}
                 {!installed && m.requires_package && (
                   <Badge tone="warning" mono>
                     pip install {m.requires_package}

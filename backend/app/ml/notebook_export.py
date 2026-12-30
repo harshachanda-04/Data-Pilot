@@ -30,20 +30,34 @@ def _model_constructor(model_key: str, seed: int) -> str:
     mapping = {
         "dummy_classifier": 'DummyClassifier(strategy="most_frequent")',
         "logistic_regression": f"LogisticRegression(max_iter=1000, random_state={seed})",
+        "gaussian_nb": "GaussianNB()",
         "decision_tree_clf": f"DecisionTreeClassifier(max_depth=8, random_state={seed})",
-        "random_forest_clf": f"RandomForestClassifier(n_estimators=150, max_depth=16, random_state={seed}, n_jobs=1)",
+        "extra_trees_clf": f"ExtraTreesClassifier(n_estimators=150, max_depth=18, random_state={seed}, n_jobs=1)",
         "knn_clf": "KNeighborsClassifier(n_neighbors=7)",
-        "svm_clf": f'SVC(kernel="rbf", probability=True, random_state={seed})',
+        "svm_clf": f'CalibratedClassifierCV(SVC(kernel="rbf", random_state={seed}), method="sigmoid", cv=3, ensemble=False)',
+        "adaboost_clf": f"AdaBoostClassifier(n_estimators=100, learning_rate=0.5, random_state={seed})",
         "gradient_boosting_clf": f"GradientBoostingClassifier(n_estimators=120, learning_rate=0.08, max_depth=3, random_state={seed})",
         "hist_gradient_boosting_clf": f"HistGradientBoostingClassifier(max_iter=150, learning_rate=0.08, random_state={seed})",
+        "lightgbm_clf": f"LGBMClassifier(n_estimators=120, learning_rate=0.08, num_leaves=31, n_jobs=1, verbose=-1, random_state={seed})",
+        "xgboost_clf": f"XGBClassifier(n_estimators=120, learning_rate=0.08, max_depth=4, n_jobs=1, verbosity=0, random_state={seed})",
+        "mlp_clf": f"MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=300, early_stopping=True, random_state={seed})",
+        "random_forest_clf": f"RandomForestClassifier(n_estimators=150, max_depth=16, random_state={seed}, n_jobs=1)",
         "dummy_regressor": 'DummyRegressor(strategy="mean")',
         "linear_regression": "LinearRegression()",
         "ridge": f"Ridge(alpha=1.0, random_state={seed})",
-        "lasso": f"Lasso(alpha=0.1, max_iter=3000, random_state={seed})",
+        "lasso": f"Lasso(alpha=1.0, max_iter=10000, random_state={seed})",
+        "elastic_net": f"ElasticNet(alpha=0.5, l1_ratio=0.5, max_iter=10000, random_state={seed})",
+        "huber_reg": "HuberRegressor(max_iter=500)",
         "decision_tree_reg": f"DecisionTreeRegressor(max_depth=8, random_state={seed})",
+        "extra_trees_reg": f"ExtraTreesRegressor(n_estimators=150, max_depth=18, random_state={seed}, n_jobs=1)",
+        "knn_reg": "KNeighborsRegressor(n_neighbors=7)",
         "random_forest_reg": f"RandomForestRegressor(n_estimators=150, max_depth=16, random_state={seed}, n_jobs=1)",
         "gradient_boosting_reg": f"GradientBoostingRegressor(n_estimators=120, learning_rate=0.08, max_depth=3, random_state={seed})",
         "hist_gradient_boosting_reg": f"HistGradientBoostingRegressor(max_iter=150, learning_rate=0.08, random_state={seed})",
+        "lightgbm_reg": f"LGBMRegressor(n_estimators=120, learning_rate=0.08, num_leaves=31, n_jobs=1, verbose=-1, random_state={seed})",
+        "xgboost_reg": f"XGBRegressor(n_estimators=120, learning_rate=0.08, max_depth=4, n_jobs=1, verbosity=0, random_state={seed})",
+        "svr_reg": 'SVR(kernel="rbf", C=10.0)',
+        "mlp_reg": f"MLPRegressor(hidden_layer_sizes=(64, 32), max_iter=300, early_stopping=True, random_state={seed})",
     }
     return mapping.get(model_key, f"# Unknown model key: {model_key}")
 
@@ -56,15 +70,37 @@ def _model_imports(task_type: str, model_keys: list[str]) -> list[str]:
             if task_type == "classification"
             else "from sklearn.dummy import DummyRegressor"
         )
+    linear = []
     if "logistic_regression" in model_keys:
-        imports.append("from sklearn.linear_model import LogisticRegression")
-    reg_linear = [cls for k, cls in (("linear_regression", "LinearRegression"), ("ridge", "Ridge"), ("lasso", "Lasso")) if k in model_keys]
-    if reg_linear:
-        imports.append(f"from sklearn.linear_model import {', '.join(reg_linear)}")
+        linear.append("LogisticRegression")
+    for k, cls in (
+        ("linear_regression", "LinearRegression"),
+        ("ridge", "Ridge"),
+        ("lasso", "Lasso"),
+        ("elastic_net", "ElasticNet"),
+        ("huber_reg", "HuberRegressor"),
+    ):
+        if k in model_keys:
+            linear.append(cls)
+    if linear:
+        imports.append(f"from sklearn.linear_model import {', '.join(linear)}")
+    if "gaussian_nb" in model_keys:
+        imports.append("from sklearn.naive_bayes import GaussianNB")
     if "knn_clf" in model_keys:
         imports.append("from sklearn.neighbors import KNeighborsClassifier")
+    if "knn_reg" in model_keys:
+        imports.append("from sklearn.neighbors import KNeighborsRegressor")
     if "svm_clf" in model_keys:
+        imports.append("from sklearn.calibration import CalibratedClassifierCV")
         imports.append("from sklearn.svm import SVC")
+    if "svr_reg" in model_keys:
+        imports.append("from sklearn.svm import SVR")
+    if any("mlp_" in k for k in model_keys):
+        imports.append(
+            "from sklearn.neural_network import MLPClassifier"
+            if task_type == "classification"
+            else "from sklearn.neural_network import MLPRegressor"
+        )
     if any("decision_tree" in k for k in model_keys):
         imports.append(
             "from sklearn.tree import DecisionTreeClassifier"
@@ -72,8 +108,12 @@ def _model_imports(task_type: str, model_keys: list[str]) -> list[str]:
             else "from sklearn.tree import DecisionTreeRegressor"
         )
     ensemble = []
+    if any("extra_trees" in k for k in model_keys):
+        ensemble.append("ExtraTreesClassifier" if task_type == "classification" else "ExtraTreesRegressor")
     if any("random_forest" in k for k in model_keys):
         ensemble.append("RandomForestClassifier" if task_type == "classification" else "RandomForestRegressor")
+    if "adaboost_clf" in model_keys:
+        ensemble.append("AdaBoostClassifier")
     if any(k.startswith("gradient_boosting") for k in model_keys):
         ensemble.append(
             "GradientBoostingClassifier" if task_type == "classification" else "GradientBoostingRegressor"
@@ -86,6 +126,18 @@ def _model_imports(task_type: str, model_keys: list[str]) -> list[str]:
         )
     if ensemble:
         imports.append(f"from sklearn.ensemble import {', '.join(ensemble)}")
+    if any("lightgbm" in k for k in model_keys):
+        imports.append(
+            "from lightgbm import LGBMClassifier"
+            if task_type == "classification"
+            else "from lightgbm import LGBMRegressor"
+        )
+    if any("xgboost" in k for k in model_keys):
+        imports.append(
+            "from xgboost import XGBClassifier"
+            if task_type == "classification"
+            else "from xgboost import XGBRegressor"
+        )
     return imports
 
 
@@ -146,6 +198,10 @@ def build_notebook_dict(exp: ExperimentResponse, events: list[OperationEvent]) -
     ]
     if exp.dataset_filename.lower().endswith(".xlsx"):
         pip_pkgs.append("openpyxl")
+    if any("lightgbm" in k for k in model_keys):
+        pip_pkgs.append(f"lightgbm=={pv['lightgbm']}" if "lightgbm" in pv else "lightgbm")
+    if any("xgboost" in k for k in model_keys):
+        pip_pkgs.append(f"xgboost-cpu=={pv['xgboost']}" if "xgboost" in pv else "xgboost-cpu")
     install_cmd = f"# Run once in your environment\n!pip install {' '.join(pip_pkgs)}"
 
     # 3. Imports cell

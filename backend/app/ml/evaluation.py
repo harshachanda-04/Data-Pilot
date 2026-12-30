@@ -14,16 +14,19 @@ from sklearn.metrics import (
     f1_score,
     mean_absolute_error,
     mean_absolute_percentage_error,
+    precision_recall_curve,
     precision_score,
     r2_score,
     recall_score,
     roc_auc_score,
+    roc_curve,
     root_mean_squared_error,
 )
 from sklearn.model_selection import KFold, StratifiedKFold
 
 from app.schemas.experiment import (
     ConfusionMatrixData,
+    CurvePointSeries,
     FeatureImportanceItem,
     MetricValue,
     RegressionDiagnostic,
@@ -173,6 +176,44 @@ def build_confusion_matrix(y_true: Any, y_pred: Any, classes: list[Any]) -> Conf
         labels=[str(c) for c in classes],
         matrix=[[int(v) for v in row] for row in cm.tolist()],
     )
+
+
+def _downsample_xy(x: np.ndarray, y: np.ndarray, max_points: int = 120) -> tuple[list[float], list[float]]:
+    if len(x) > max_points:
+        idx = np.linspace(0, len(x) - 1, num=max_points, dtype=int)
+        x, y = x[idx], y[idx]
+    return [round(float(v), 4) for v in x.tolist()], [round(float(v), 4) for v in y.tolist()]
+
+
+def build_binary_curves(
+    y_true: Any,
+    y_proba: np.ndarray | None,
+    classes: list[Any],
+) -> tuple[CurvePointSeries | None, CurvePointSeries | None]:
+    if y_proba is None or len(classes) != 2:
+        return None, None
+    pos_label = classes[1]
+    y_bin = np.asarray(np.asarray(y_true) == pos_label, dtype=int)
+    if len(np.unique(y_bin)) < 2:
+        return None, None
+    pos_score = y_proba[:, 1]
+    fpr, tpr, _ = roc_curve(y_bin, pos_score)
+    roc_x, roc_y = _downsample_xy(fpr, tpr)
+    roc = CurvePointSeries(
+        x=roc_x,
+        y=roc_y,
+        score=_round_or_none(roc_auc_score(y_bin, pos_score)),
+        label=f"Positive class: {pos_label}",
+    )
+    prec, rec, _ = precision_recall_curve(y_bin, pos_score)
+    pr_x, pr_y = _downsample_xy(rec, prec)
+    pr = CurvePointSeries(
+        x=pr_x,
+        y=pr_y,
+        score=_round_or_none(average_precision_score(y_bin, pos_score)),
+        label=f"Positive class: {pos_label}",
+    )
+    return roc, pr
 
 
 def build_regression_diagnostic(

@@ -1072,6 +1072,11 @@ export default function App() {
                     dark={dark}
                     onCancel={() => void api.cancelExperiment(activeExperiment.experiment_id)}
                     onRerun={() => void openDataset(activeExperiment.dataset_id, 'experiments')}
+                    onOpenExperiment={(exp) => {
+                      setActiveExperiment(exp)
+                      setActiveEvents([])
+                      void refreshLists()
+                    }}
                   />
                 </>
               ) : (

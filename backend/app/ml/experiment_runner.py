@@ -12,7 +12,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import sklearn
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import RandomizedSearchCV, train_test_split
 from sklearn.pipeline import Pipeline
 
 from app.core.config import Settings
@@ -20,6 +20,7 @@ from app.core.errors import AppError
 from app.explanations.events import make_event
 from app.ml.evaluation import (
     aggregate_fold_metrics,
+    build_binary_curves,
     build_confusion_matrix,
     build_regression_diagnostic,
     compute_classification_metrics,
@@ -55,12 +56,38 @@ def _safe_params(estimator: Any) -> dict[str, Any]:
 
 
 def _collect_package_versions() -> dict[str, str]:
-    return {
+    versions = {
         "python_pandas": pd.__version__,
         "numpy": np.__version__,
         "scikit_learn": sklearn.__version__,
         "joblib": joblib.__version__,
     }
+    for mod in ("lightgbm", "xgboost"):
+        try:
+            m = __import__(mod)
+            versions[mod] = str(getattr(m, "__version__", "installed"))
+        except Exception:
+            pass
+    return versions
+
+
+def _sklearn_scoring(task_type: str, metric: str, classes: list[Any]) -> str:
+    if task_type == "classification":
+        binary = len(classes) == 2
+        if metric == "f1":
+            return "f1" if binary else "f1_weighted"
+        if metric == "precision":
+            return "precision" if binary else "precision_weighted"
+        if metric == "recall":
+            return "recall" if binary else "recall_weighted"
+        if metric == "roc_auc":
+            return "roc_auc" if binary else "roc_auc_ovr_weighted"
+        return metric
+    return {
+        "rmse": "neg_root_mean_squared_error",
+        "mae": "neg_mean_absolute_error",
+        "mape": "neg_mean_absolute_percentage_error",
+    }.get(metric, "r2")
 
 
 def _metric_sort_key(metric: str, val: float) -> float:
@@ -695,22 +722,37 @@ class ExperimentManager:
                     self._persist(exp, events)
                     return
 
-                exp.current_model = spec.display_name
-                exp.stage_label = f"Evaluating {spec.display_name} ({actual_folds}-fold CV)"
-                self._persist(exp, events)
+                # In automatic mode, avoid letting O(n^2–n^3) kernel models starve the budget on large tables.
+                if (
+                    cfg.mode == "guided"
+                    and spec.key in ("svm_clf", "svr_reg")
+                    and len(X_train_for_cv) > 5000
+                ):
+                    result = ModelResult(
+                        model_key=spec.key,
+                        display_name=spec.display_name,
+                        is_baseline=spec.is_baseline,
+                        status="skipped",
+                        failure_reason="Skipped automatically on >5,000 rows to protect compute budget (select explicitly in Custom mode to force).",
+                    )
+                    dur_ms = 0.0
+                else:
+                    exp.current_model = spec.display_name
+                    exp.stage_label = f"Evaluating {spec.display_name} ({actual_folds}-fold CV)"
+                    self._persist(exp, events)
 
-                result, dur_ms = _evaluate_candidate_cv(
-                    spec=spec,
-                    df_sample=X_train,
-                    X_train=X_train_for_cv,
-                    y_train=y_train_for_cv,
-                    feature_columns=features,
-                    config=cfg,
-                    splitter=splitter,
-                    classes=classes,
-                    deadline=deadline,
-                    cancel_event=cancel_event,
-                )
+                    result, dur_ms = _evaluate_candidate_cv(
+                        spec=spec,
+                        df_sample=X_train,
+                        X_train=X_train_for_cv,
+                        y_train=y_train_for_cv,
+                        feature_columns=features,
+                        config=cfg,
+                        splitter=splitter,
+                        classes=classes,
+                        deadline=deadline,
+                        cancel_event=cancel_event,
+                    )
                 exp.models.append(result)
                 primary_val = result.validation_metrics.get(cfg.primary_metric)
                 add_event(
@@ -801,14 +843,98 @@ class ExperimentManager:
             final_pipeline = Pipeline(
                 [("preprocessor", final_preprocessor), ("model", winner_spec.factory(cfg.random_seed))]
             )
+
+            # Optional fast hyperparameter tuning strictly inside training CV before touching holdout.
+            if cfg.tune_best_model and winner_spec.tune_grid and not cancel_event.is_set():
+                exp.stage_label = f"Quick-tuning {winner.display_name} hyperparameters"
+                self._persist(exp, events)
+                tune_t0 = time.perf_counter()
+                try:
+                    n_combos = 1
+                    for vals in winner_spec.tune_grid.values():
+                        n_combos *= len(vals)
+                    n_iter = min(6, n_combos)
+                    scoring = _sklearn_scoring(cfg.task_type, cfg.primary_metric, classes)
+                    y_tune = y_train
+                    # Binary classification string scorers in sklearn need matching pos_label when labels are strings.
+                    search_cv = splitter
+                    if cfg.task_type == "classification" and len(classes) == 2 and scoring in ("f1", "precision", "recall"):
+                        y_tune = (y_train == classes[1]).astype(int)
+                    search = RandomizedSearchCV(
+                        final_pipeline,
+                        param_distributions=winner_spec.tune_grid,
+                        n_iter=n_iter,
+                        cv=search_cv if not cfg.validation_dataset_id else 3,
+                        scoring=scoring,
+                        random_state=cfg.random_seed,
+                        n_jobs=1,
+                        error_score="raise",
+                    )
+                    search.fit(X_train, y_tune)
+                    tuned_score = float(search.best_score_)
+                    if cfg.primary_metric in LOWER_IS_BETTER_METRICS and tuned_score < 0:
+                        tuned_score = -tuned_score
+                    base_score = winner.validation_metrics[cfg.primary_metric].value
+                    clean_params = {k.replace("model__", ""): v for k, v in search.best_params_.items()}
+                    improved = base_score is None or (
+                        tuned_score < base_score
+                        if cfg.primary_metric in LOWER_IS_BETTER_METRICS
+                        else tuned_score > base_score
+                    )
+                    if improved:
+                        tuned_model = winner_spec.factory(cfg.random_seed)
+                        tuned_model.set_params(
+                            **{
+                                k.replace("model__", ""): v
+                                for k, v in search.best_params_.items()
+                            }
+                        )
+                        final_pipeline = Pipeline(
+                            [
+                                ("preprocessor", build_preprocessor(X_train, features, cfg.preprocessing_options)[0]),
+                                ("model", tuned_model),
+                            ]
+                        )
+                        winner.parameters = {**winner.parameters, **clean_params}
+                    exp.tuning_summary = {
+                        "model_name": winner.display_name,
+                        "metric": cfg.primary_metric,
+                        "before_cv": base_score,
+                        "tuned_cv": round(tuned_score, 4),
+                        "improved": improved,
+                        "best_params": clean_params,
+                        "iterations": n_iter,
+                    }
+                    add_event(
+                        operation_key="hyperparameter_tuning",
+                        explanation_key="model_cv",
+                        title=f"Quick-tune {winner.display_name}",
+                        status="applied" if improved else "skipped",
+                        parameters={"n_iter": n_iter, "best_params": clean_params},
+                        output_summary={"before_cv": base_score, "tuned_cv": round(tuned_score, 4), "improved": improved},
+                        reason="Kept tuned parameters only if cross-validation score improved.",
+                        duration_ms=(time.perf_counter() - tune_t0) * 1000.0,
+                    )
+                except Exception as tune_exc:
+                    add_event(
+                        operation_key="hyperparameter_tuning",
+                        explanation_key="model_cv",
+                        title=f"Quick-tune {winner.display_name}",
+                        status="skipped",
+                        output_summary={"error": type(tune_exc).__name__},
+                        reason="Kept default candidate parameters after tuning skipped.",
+                    )
+
             final_pipeline.fit(X_train, y_train)
             holdout_preds = final_pipeline.predict(X_holdout)
 
             if cfg.task_type == "classification":
+                holdout_proba = _aligned_proba(final_pipeline, X_holdout, classes)
                 winner.holdout_metrics = compute_classification_metrics(
-                    y_holdout, holdout_preds, _aligned_proba(final_pipeline, X_holdout, classes), classes
+                    y_holdout, holdout_preds, holdout_proba, classes
                 )
                 exp.confusion_matrix = build_confusion_matrix(y_holdout, holdout_preds, classes)
+                exp.roc_curve, exp.pr_curve = build_binary_curves(y_holdout, holdout_proba, classes)
             else:
                 winner.holdout_metrics = compute_regression_metrics(y_holdout, holdout_preds)
                 exp.regression_diagnostic = build_regression_diagnostic(y_holdout, holdout_preds)

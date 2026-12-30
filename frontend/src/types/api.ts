@@ -328,6 +328,8 @@ export interface ModelCatalogItem {
   task_type: TaskType
   description: string
   is_baseline: boolean
+  family?: string
+  speed?: 'fast' | 'medium' | 'heavy'
   available?: boolean
   requires_package?: string | null
 }
@@ -347,6 +349,7 @@ export interface ExperimentConfig {
   preprocessing_options: PreprocessingOptions
   candidate_models: string[]
   compute_budget_seconds: number
+  tune_best_model?: boolean
   mode: 'guided' | 'custom'
 }
 
@@ -373,6 +376,23 @@ export interface ModelResult {
 export interface ConfusionMatrixData {
   labels: string[]
   matrix: number[][]
+}
+
+export interface CurvePointSeries {
+  x: number[]
+  y: number[]
+  score: number | null
+  label: string
+}
+
+export interface TuningSummary {
+  model_name: string
+  metric: string
+  before_cv: number | null
+  tuned_cv: number | null
+  improved: boolean
+  best_params: Record<string, unknown>
+  iterations: number
 }
 
 export interface RegressionDiagnostic {
@@ -443,7 +463,10 @@ export interface ExperimentResponse {
   error_message: string | null
   models: ModelResult[]
   confusion_matrix: ConfusionMatrixData | null
+  roc_curve?: CurvePointSeries | null
+  pr_curve?: CurvePointSeries | null
   regression_diagnostic: RegressionDiagnostic | null
+  tuning_summary?: TuningSummary | null
   feature_importances: FeatureImportanceItem[]
   artifacts: ArtifactInfo[]
   package_versions: Record<string, string>

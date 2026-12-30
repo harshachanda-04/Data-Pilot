@@ -120,7 +120,12 @@ def _build_categorical_pipeline(
             ("encoder", OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1))
         )
     else:
-        steps.append(("encoder", OneHotEncoder(handle_unknown="ignore", sparse_output=False)))
+        steps.append(
+            (
+                "encoder",
+                OneHotEncoder(handle_unknown="ignore", sparse_output=False, max_categories=50),
+            )
+        )
     return Pipeline(steps=steps)
 
 

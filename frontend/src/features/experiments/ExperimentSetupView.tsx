@@ -62,7 +62,8 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
   const [testSize, setTestSize] = useState(0.2)
   const [cvFolds, setCvFolds] = useState(5)
   const [randomSeed, setRandomSeed] = useState(42)
-  const [budgetSeconds, setBudgetSeconds] = useState(60)
+  const [budgetSeconds, setBudgetSeconds] = useState(120)
+  const [tuneBestModel, setTuneBestModel] = useState(false)
   const [modelsCatalog, setModelsCatalog] = useState<ModelCatalogItem[]>([])
   const [selectedModels, setSelectedModels] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
@@ -153,6 +154,7 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
       preprocessing_options: preprocessingOptions,
       candidate_models: mode === 'custom' ? selectedModels : [],
       compute_budget_seconds: budgetSeconds,
+      tune_best_model: tuneBestModel,
       mode,
     }
     try {
@@ -403,14 +405,43 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
                 <input
                   type="number"
                   min={10}
-                  max={300}
+                  max={600}
                   value={budgetSeconds}
-                  onChange={(e) => setBudgetSeconds(Math.max(10, Math.min(300, Number(e.target.value) || 60)))}
+                  onChange={(e) => setBudgetSeconds(Math.max(10, Math.min(600, Number(e.target.value) || 120)))}
                   className="w-full rounded-md border px-2.5 py-1.5 tabular-nums"
                   style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
                 />
               </label>
             </div>
+
+            <label
+              className="flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-[12.5px] cursor-pointer"
+              style={{
+                borderColor: tuneBestModel ? 'var(--accent-border)' : 'var(--border)',
+                backgroundColor: tuneBestModel ? 'var(--accent-soft)' : 'var(--surface-subtle)',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={tuneBestModel}
+                onChange={(e) => setTuneBestModel(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-semibold block" style={{ color: 'var(--text)' }}>
+                  Quick-tune winning model (RandomizedSearchCV)
+                </span>
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Tests up to 6 hyperparameter combinations strictly inside training CV and keeps tuned values only if CV improves.
+                </span>
+              </span>
+            </label>
+
+            {budgetSeconds < 60 && (
+              <AlertBox tone="warning">
+                Low compute budget ({budgetSeconds}s) may skip slower models on larger files. 120s+ is recommended to finish all algorithms.
+              </AlertBox>
+            )}
 
             {allDatasets.filter((d) => d.dataset_id !== profile.dataset_id).length > 0 && (
               <div className="pt-3 border-t grid grid-cols-1 md:grid-cols-2 gap-3 text-[12.5px]" style={{ borderColor: 'var(--border)' }}>
@@ -461,9 +492,46 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
           {/* Custom mode options */}
           {mode === 'custom' && (
             <Panel className="p-5 space-y-4">
-              <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
-                3. Candidate algorithms & custom preparation
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+                  3. Candidate algorithms & custom preparation
+                </h3>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      setSelectedModels(
+                        modelsCatalog.filter((m) => m.available !== false && m.speed === 'fast').map((m) => m.key),
+                      )
+                    }
+                  >
+                    Fast only
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      setSelectedModels(
+                        modelsCatalog.filter((m) => m.available !== false && m.speed !== 'heavy').map((m) => m.key),
+                      )
+                    }
+                  >
+                    Balanced
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      setSelectedModels(
+                        modelsCatalog.filter((m) => m.available !== false).map((m) => m.key),
+                      )
+                    }
+                  >
+                    Select all ({modelsCatalog.filter((m) => m.available !== false).length})
+                  </Button>
+                </div>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {modelsCatalog.map((m) => {
                   const isAvailable = m.available !== false
@@ -497,6 +565,12 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
                         <span className="font-semibold flex flex-wrap items-center gap-1.5" style={{ color: 'var(--text)' }}>
                           {m.display_name}
                           {m.is_baseline && <Badge tone="neutral">baseline</Badge>}
+                          {m.family && !m.is_baseline && <Badge>{m.family}</Badge>}
+                          {m.speed && (
+                            <Badge tone={m.speed === 'fast' ? 'success' : m.speed === 'medium' ? 'neutral' : 'warning'}>
+                              {m.speed}
+                            </Badge>
+                          )}
                           {!isAvailable && m.requires_package && (
                             <Badge tone="warning" mono>install {m.requires_package}</Badge>
                           )}
@@ -600,7 +674,9 @@ export const ExperimentSetupView: React.FC<ExperimentSetupViewProps> = ({
               ['Primary metric', primaryMetric],
               ['Validation', `${cvFolds}-fold CV + ${Math.round(testSize * 100)}% holdout`],
               ['Random seed', String(randomSeed)],
-              ['Models', mode === 'custom' ? `${selectedModels.length} selected` : `${modelsCatalog.length} baselines`],
+              ['Models', mode === 'custom' ? `${selectedModels.length} selected` : `${modelsCatalog.filter((m) => m.available !== false).length} installed`],
+              ['Quick-tune winner', tuneBestModel ? 'Enabled (6 trials)' : 'Off'],
+              ['Budget', `${budgetSeconds} s`],
               ['Outlier clipping', preprocessingOptions.outlier_strategy === 'clip_iqr' ? 'Enabled (IQR)' : 'Off'],
               ['Drop duplicates', preprocessingOptions.drop_duplicates ? 'Enabled' : 'Off'],
             ].map(([k, v]) => (

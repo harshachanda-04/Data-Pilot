@@ -89,7 +89,8 @@ class ExperimentConfig(BaseModel):
     random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
     preprocessing_options: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
     candidate_models: list[str] = Field(default_factory=list)
-    compute_budget_seconds: int = Field(default=60, ge=5, le=300)
+    compute_budget_seconds: int = Field(default=120, ge=5, le=600)
+    tune_best_model: bool = False
     mode: Literal["guided", "custom"] = "guided"
 
 
@@ -121,6 +122,13 @@ class MetricValue(BaseModel):
 class ConfusionMatrixData(BaseModel):
     labels: list[str]
     matrix: list[list[int]]
+
+
+class CurvePointSeries(BaseModel):
+    x: list[float]
+    y: list[float]
+    score: float | None = None
+    label: str = ""
 
 
 class RegressionDiagnostic(BaseModel):
@@ -186,7 +194,10 @@ class ExperimentResponse(BaseModel):
     error_message: str | None = None
     models: list[ModelResult] = Field(default_factory=list)
     confusion_matrix: ConfusionMatrixData | None = None
+    roc_curve: CurvePointSeries | None = None
+    pr_curve: CurvePointSeries | None = None
     regression_diagnostic: RegressionDiagnostic | None = None
+    tuning_summary: dict[str, Any] | None = None
     feature_importances: list[FeatureImportanceItem] = Field(default_factory=list)
     artifacts: list[ArtifactInfo] = Field(default_factory=list)
     package_versions: dict[str, str] = Field(default_factory=dict)

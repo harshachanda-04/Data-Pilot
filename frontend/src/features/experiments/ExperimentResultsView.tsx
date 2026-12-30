@@ -16,6 +16,7 @@ interface ExperimentResultsViewProps {
   dark: boolean
   onCancel: () => void
   onRerun: () => void
+  onOpenExperiment?: (exp: ExperimentResponse) => void
 }
 
 const STAGES = [
@@ -37,6 +38,7 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
   dark,
   onCancel,
   onRerun,
+  onOpenExperiment,
 }) => {
   const [tab, setTab] = useState<'results' | 'predict' | 'notebook' | 'explanations' | 'exports'>('results')
   const [predMode, setPredMode] = useState<'manual' | 'batch'>('manual')
@@ -61,6 +63,32 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
 
   const isRunning = !['COMPLETED', 'FAILED', 'CANCELLED'].includes(experiment.status)
   const winner = experiment.models.find((m) => m.selected)
+  const skippedModels = experiment.models.filter((m) => m.status === 'skipped')
+  const failedModels = experiment.models.filter((m) => m.status === 'failed')
+  const completedCount = experiment.models.filter((m) => m.status === 'completed').length
+  const [retryingSkipped, setRetryingSkipped] = useState(false)
+
+  async function handleRetrySkipped() {
+    setRetryingSkipped(true)
+    try {
+      const nextBudget = Math.min(600, Math.max(120, experiment.config.compute_budget_seconds * 2))
+      const created = await api.createExperiment({
+        ...experiment.config,
+        mode: 'custom',
+        candidate_models: skippedModels.map((m) => m.model_key),
+        compute_budget_seconds: nextBudget,
+      })
+      if (onOpenExperiment) {
+        onOpenExperiment(created)
+      } else {
+        setRegStatus(`Started ${created.experiment_id} for ${skippedModels.length} skipped model(s)`)
+      }
+    } catch {
+      setRegStatus('Could not start retry run')
+    } finally {
+      setRetryingSkipped(false)
+    }
+  }
   const secondaryKeys = useMemo(() => {
     if (experiment.config.task_type === 'classification') {
       return ['f1', 'accuracy', 'balanced_accuracy', 'roc_auc'].filter(
@@ -194,6 +222,64 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
       },
     }
   }, [experiment.regression_diagnostic, dark])
+
+  const rocPrCharts = useMemo(() => {
+    const roc = experiment.roc_curve
+    const pr = experiment.pr_curve
+    if (!roc && !pr) return null
+    const accent = dark ? '#3b82f6' : '#2563eb'
+    const refLine = dark ? '#71717a' : '#9ca3af'
+    return {
+      roc: roc
+        ? {
+            data: [
+              {
+                type: 'scatter',
+                mode: 'lines',
+                x: roc.x,
+                y: roc.y,
+                line: { color: accent, width: 2.2 },
+                name: `ROC (AUC ${roc.score ?? '—'})`,
+              },
+              {
+                type: 'scatter',
+                mode: 'lines',
+                x: [0, 1],
+                y: [0, 1],
+                line: { color: refLine, dash: 'dash', width: 1.2 },
+                name: 'Random',
+              },
+            ],
+            layout: {
+              title: { text: `Holdout ROC curve (AUC = ${roc.score ?? '—'})`, font: { size: 13 } },
+              xaxis: { title: 'False positive rate', range: [0, 1] },
+              yaxis: { title: 'True positive rate', range: [0, 1] },
+              showlegend: false,
+            },
+          }
+        : null,
+      pr: pr
+        ? {
+            data: [
+              {
+                type: 'scatter',
+                mode: 'lines',
+                x: pr.x,
+                y: pr.y,
+                line: { color: dark ? '#22c55e' : '#16a34a', width: 2.2 },
+                name: `PR (AP ${pr.score ?? '—'})`,
+              },
+            ],
+            layout: {
+              title: { text: `Holdout Precision-Recall curve (AP = ${pr.score ?? '—'})`, font: { size: 13 } },
+              xaxis: { title: 'Recall', range: [0, 1] },
+              yaxis: { title: 'Precision', range: [0, 1] },
+              showlegend: false,
+            },
+          }
+        : null,
+    }
+  }, [experiment.roc_curve, experiment.pr_curve, dark])
 
   const importanceChart = useMemo(() => {
     if (!experiment.feature_importances.length) return null
@@ -383,18 +469,55 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
                 <span className="font-mono-code">{experiment.primary_metric}</span> with{' '}
                 {experiment.validation_strategy}. Holdout scores were computed once after selection and do not guarantee future real-world accuracy.
               </AlertBox>
+
+              {experiment.tuning_summary && (
+                <AlertBox tone={experiment.tuning_summary.improved ? 'success' : 'info'} title="Hyperparameter quick-tune">
+                  <div className="text-[12.5px]">
+                    Tested {experiment.tuning_summary.iterations} combinations on{' '}
+                    <strong>{experiment.tuning_summary.model_name}</strong>: CV {experiment.tuning_summary.metric}{' '}
+                    <span className="font-mono-code">
+                      {formatMetric(experiment.tuning_summary.before_cv)} → {formatMetric(experiment.tuning_summary.tuned_cv)}
+                    </span>{' '}
+                    ({experiment.tuning_summary.improved ? 'kept tuned parameters' : 'kept default parameters'}).
+                  </div>
+                </AlertBox>
+              )}
             </>
+          )}
+
+          {experiment.status === 'COMPLETED' && skippedModels.length > 0 && (
+            <AlertBox tone="warning" title={`${skippedModels.length} model(s) skipped`}>
+              <div className="flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+                <span>
+                  Skipped:{' '}
+                  <strong className="font-mono-code">
+                    {skippedModels.map((m) => m.display_name).join(', ')}
+                  </strong>
+                  . Click a row below to see each exact reason.
+                </span>
+                <Button size="sm" variant="secondary" disabled={retryingSkipped} onClick={() => void handleRetrySkipped()}>
+                  <RefreshCw size={13} /> {retryingSkipped ? 'Starting…' : 'Run skipped (2× budget)'}
+                </Button>
+              </div>
+            </AlertBox>
           )}
 
           {/* Leaderboard table */}
           <Panel className="overflow-hidden">
-            <div className="px-4 py-3 border-b" style={{ borderColor: 'var(--border)' }}>
-              <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
-                Model leaderboard
-              </h3>
-              <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                Cross-validation metrics (used for selection) are kept separate from holdout metrics (reported only for the selected model).
-              </p>
+            <div className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
+              <div>
+                <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+                  Model leaderboard
+                </h3>
+                <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                  Cross-validation metrics (used for selection) are kept separate from holdout metrics (reported only for the selected model).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge tone="success">{completedCount} completed</Badge>
+                {skippedModels.length > 0 && <Badge tone="warning">{skippedModels.length} skipped</Badge>}
+                {failedModels.length > 0 && <Badge tone="error">{failedModels.length} failed</Badge>}
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-[12.5px] tabular-nums">
@@ -528,6 +651,28 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
                   height={280}
                   dark={dark}
                   ariaLabel="Holdout confusion matrix heatmap"
+                />
+              </Panel>
+            )}
+            {rocPrCharts?.roc && (
+              <Panel className="p-4">
+                <PlotlyChart
+                  data={rocPrCharts.roc.data}
+                  layout={rocPrCharts.roc.layout}
+                  height={280}
+                  dark={dark}
+                  ariaLabel="Holdout ROC curve"
+                />
+              </Panel>
+            )}
+            {rocPrCharts?.pr && (
+              <Panel className="p-4">
+                <PlotlyChart
+                  data={rocPrCharts.pr.data}
+                  layout={rocPrCharts.pr.layout}
+                  height={280}
+                  dark={dark}
+                  ariaLabel="Holdout Precision-Recall curve"
                 />
               </Panel>
             )}
