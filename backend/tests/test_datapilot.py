@@ -501,3 +501,91 @@ def test_new_algorithms_tuning_and_binary_curves(client: TestClient) -> None:
             continue
         compile(src, "<notebook-cell>", "exec")
 
+
+def test_downloads_backup_restore_and_auto_eda(client: TestClient) -> None:
+    import io
+    import time
+    import zipfile
+
+    # Storage mode reported on /health and /backup/status
+    h = client.get("/health").json()
+    assert h["storage_mode"] in ("local", "ephemeral")
+    ds = client.post("/api/v1/datasets/sample/classification").json()
+    did = ds["dataset_id"]
+
+    # Explicit raw dataset download
+    raw_dl = client.get(f"/api/v1/datasets/{did}/download")
+    assert raw_dl.status_code == 200 and len(raw_dl.content) > 100
+    assert "attachment" in raw_dl.headers.get("content-disposition", "")
+
+    # Advanced Automated EDA (SciPy + Pandas + NumPy)
+    eda_res = client.get(f"/api/v1/datasets/{did}/eda")
+    assert eda_res.status_code == 200, eda_res.text
+    eda = eda_res.json()
+    assert 0 <= eda["quality_score"]["overall"] <= 100
+    assert eda["quality_score"]["grade"] in ("A", "B", "C", "D")
+    assert len(eda["distributions"]) >= 3
+    assert any(d["skewness"] is not None for d in eda["distributions"])
+    assert len(eda["outliers"]) >= 3
+    assert eda["correlations"]["spearman"]["method"] == "spearman"
+    assert len(eda["recommendations"]) >= 1
+
+    # Train 1 quick model and test direct .joblib model download
+    exp_res = client.post(
+        "/api/v1/experiments",
+        json={
+            "dataset_id": did,
+            "target_column": "churned",
+            "task_type": "classification",
+            "excluded_features": ["customer_id"],
+            "primary_metric": "f1",
+            "cv_folds": 2,
+            "mode": "custom",
+            "candidate_models": ["logistic_regression"],
+        },
+    )
+    eid = exp_res.json()["experiment_id"]
+    for _ in range(40):
+        st = client.get(f"/api/v1/experiments/{eid}").json()
+        if st["status"] in ("COMPLETED", "FAILED", "CANCELLED"):
+            break
+        time.sleep(0.15)
+    assert st["status"] == "COMPLETED"
+
+    mdl_dl = client.get(f"/api/v1/experiments/{eid}/model/download")
+    assert mdl_dl.status_code == 200 and len(mdl_dl.content) > 200
+
+    # Export full workspace ZIP backup
+    bkp = client.get("/api/v1/backup/export")
+    assert bkp.status_code == 200
+    assert "application/zip" in bkp.headers["content-type"]
+    with zipfile.ZipFile(io.BytesIO(bkp.content), "r") as zf:
+        assert "backup_manifest.json" in zf.namelist()
+        assert any(n.startswith("datasets/") for n in zf.namelist())
+        assert any(n.startswith("experiments/") for n in zf.namelist())
+
+    # Delete dataset/experiment, restore from backup ZIP, verify both return
+    assert client.delete(f"/api/v1/datasets/{did}").status_code == 200
+    assert client.get(f"/api/v1/datasets/{did}").status_code == 404
+    rest = client.post(
+        "/api/v1/backup/import",
+        files={"file": ("backup.zip", bkp.content, "application/zip")},
+        data={"overwrite": "true"},
+    )
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["restored_files"] > 0
+    assert client.get(f"/api/v1/datasets/{did}").status_code == 200
+    assert client.get(f"/api/v1/experiments/{eid}/model/download").status_code == 200
+
+    # Reject zip-slip traversal
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("backup_manifest.json", '{"format":"datapilot-backup-v1"}')
+        zf.writestr("datasets/../../evil.txt", "boom")
+    bad_res = client.post(
+        "/api/v1/backup/import",
+        files={"file": ("bad.zip", bad.getvalue(), "application/zip")},
+    )
+    assert bad_res.status_code == 400
+
+

@@ -161,6 +161,19 @@ def get_experiment_artifacts(
     return manager.get_experiment(experiment_id).artifacts
 
 
+@router.get("/experiments/{experiment_id}/model/download")
+def download_experiment_model(
+    experiment_id: str,
+    manager: ExperimentManager = Depends(get_manager),
+    storage: LocalStorage = Depends(get_storage),
+) -> FileResponse:
+    exp = manager.get_experiment(experiment_id)
+    pipe_art = next((a for a in exp.artifacts if a.kind == "pipeline"), None)
+    if not pipe_art:
+        raise AppError("model_not_found", "No fitted model pipeline found for this experiment.", status_code=404)
+    return download_artifact(pipe_art.artifact_id, storage)
+
+
 class PredictRequest(BaseModel):
     row: dict[str, Any]
 

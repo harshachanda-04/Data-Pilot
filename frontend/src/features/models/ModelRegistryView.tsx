@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Boxes, Trash2 } from 'lucide-react'
+import { Boxes, Download, Trash2 } from 'lucide-react'
 import { Badge, Button, EmptyState, Panel, SectionHeader } from '../../components/ui'
 import { api, formatMetric, formatRelativeDate } from '../../lib/api'
 import type { ModelStage, RegistryFamily } from '../../types/api'
@@ -81,7 +81,7 @@ export const ModelRegistryView: React.FC<ModelRegistryViewProps> = ({ onOpenExpe
                       <th className="px-3 py-2 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>CV</th>
                       <th className="px-3 py-2 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>Holdout</th>
                       <th className="px-3 py-2 border-b font-medium" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>Created</th>
-                      <th className="px-4 py-2 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>Promote</th>
+                      <th className="px-4 py-2 border-b font-medium text-right" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -102,18 +102,30 @@ export const ModelRegistryView: React.FC<ModelRegistryViewProps> = ({ onOpenExpe
                         <td className="px-3 py-2.5 text-right">{formatMetric(v.holdout_score)}</td>
                         <td className="px-3 py-2.5" style={{ color: 'var(--text-muted)' }}>{formatRelativeDate(v.created_at)}</td>
                         <td className="px-4 py-2.5 text-right">
-                          <select
-                            value={v.stage}
-                            onChange={(e) => void changeStage(fam.model_id, v.version, e.target.value as ModelStage)}
-                            className="rounded border px-2 py-1 text-[12px]"
-                            style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
-                            aria-label={`Stage for ${fam.name} v${v.version}`}
-                          >
-                            <option value="candidate">candidate</option>
-                            <option value="staging">staging</option>
-                            <option value="production">production</option>
-                            <option value="archived">archived</option>
-                          </select>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {v.pipeline_artifact_id && (
+                              <a
+                                href={api.downloadUrl(v.pipeline_artifact_id)}
+                                className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11.5px] font-medium hover:opacity-80"
+                                style={{ borderColor: 'var(--border)', color: 'var(--accent-strong)', backgroundColor: 'var(--surface-subtle)' }}
+                                title="Download fitted .joblib pipeline"
+                              >
+                                <Download size={12} /> .joblib
+                              </a>
+                            )}
+                            <select
+                              value={v.stage}
+                              onChange={(e) => void changeStage(fam.model_id, v.version, e.target.value as ModelStage)}
+                              className="rounded border px-2 py-1 text-[12px]"
+                              style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                              aria-label={`Stage for ${fam.name} v${v.version}`}
+                            >
+                              <option value="candidate">candidate</option>
+                              <option value="staging">staging</option>
+                              <option value="production">production</option>
+                              <option value="archived">archived</option>
+                            </select>
+                          </div>
                         </td>
                       </tr>
                     ))}

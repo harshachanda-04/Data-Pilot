@@ -9,6 +9,8 @@ services:
     envVars:
       - key: DATAPILOT_DATA_DIR
         value: /tmp/datapilot-data
+      - key: DATAPILOT_STORAGE_MODE
+        value: ephemeral
       - key: DATAPILOT_CORS_ORIGINS
         value: https://datapilot-ai-kohl.vercel.app,https://datapilot-ai-harsha004.vercel.app
       - key: DATAPILOT_CORS_ORIGIN_REGEX

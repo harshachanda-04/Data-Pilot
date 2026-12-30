@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.core.config import Settings
@@ -17,6 +18,7 @@ from app.schemas.dataset import (
     TargetCheckResponse,
 )
 from app.schemas.experiment import PreparationPreviewRequest, PreparationPreviewResponse
+from app.services.eda_service import compute_automated_eda
 from app.services.merge_service import (
     analyze_compatibility,
     get_dataset_lineage,
@@ -174,6 +176,32 @@ def get_dataset_correlations(
 ) -> dict[str, object]:
     df = read_stored_dataframe(storage, dataset_id, settings)
     return compute_correlation_matrix(df)
+
+
+@router.get("/{dataset_id}/eda")
+def get_dataset_eda(
+    dataset_id: str,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    df = read_stored_dataframe(storage, dataset_id, settings)
+    return compute_automated_eda(df)
+
+
+@router.get("/{dataset_id}/download")
+def download_dataset(
+    dataset_id: str,
+    storage: LocalStorage = Depends(get_storage),
+) -> FileResponse:
+    meta = storage.load_dataset_metadata(dataset_id)
+    path = storage.get_raw_dataset_path(dataset_id)
+    ext = meta.get("extension", ".csv")
+    media_type = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if ext == ".xlsx"
+        else "text/csv; charset=utf-8"
+    )
+    return FileResponse(path=path, media_type=media_type, filename=meta.get("filename", f"dataset{ext}"))
 
 
 @router.post("/{dataset_id}/target-check", response_model=TargetCheckResponse)

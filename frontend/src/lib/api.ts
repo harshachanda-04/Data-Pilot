@@ -1,4 +1,7 @@
 import type {
+  AutoEdaResponse,
+  BackupImportResponse,
+  BackupStatusResponse,
   BatchInspectResponse,
   BatchPredictResponse,
   CombinePayload,
@@ -111,6 +114,24 @@ export const api = {
 
   getCorrelations: (id: string) =>
     request<CorrelationResponse>(`/api/v1/datasets/${id}/correlations`),
+
+  getDatasetEda: (id: string) =>
+    request<AutoEdaResponse>(`/api/v1/datasets/${id}/eda`),
+
+  datasetDownloadUrl: (id: string) => `${API_BASE}/api/v1/datasets/${id}/download`,
+
+  modelDownloadUrl: (expId: string) => `${API_BASE}/api/v1/experiments/${expId}/model/download`,
+
+  getBackupStatus: () => request<BackupStatusResponse>('/api/v1/backup/status'),
+
+  backupExportUrl: () => `${API_BASE}/api/v1/backup/export`,
+
+  importBackup: (file: File, overwrite = true) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('overwrite', String(overwrite))
+    return request<BackupImportResponse>('/api/v1/backup/import', { method: 'POST', body: form })
+  },
 
   deleteDataset: (id: string) =>
     request<{ deleted: boolean }>(`/api/v1/datasets/${id}`, { method: 'DELETE' }),

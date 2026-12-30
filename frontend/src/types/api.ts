@@ -22,6 +22,90 @@ export interface HealthResponse {
     max_cols: number
     default_budget_seconds: number
   }
+  storage_mode?: 'local' | 'ephemeral'
+  persistent?: boolean
+}
+
+export interface BackupStatusResponse {
+  storage_mode: 'local' | 'ephemeral'
+  persistent: boolean
+  counts: {
+    datasets: number
+    experiments: number
+    registry_models: number
+    prediction_history: number
+  }
+  note: string
+}
+
+export interface BackupImportResponse {
+  restored: boolean
+  restored_files: number
+  skipped_files: number
+  overwrite: boolean
+  workspace_counts: BackupStatusResponse['counts']
+  manifest_created_at: string | null
+}
+
+export interface AutoEdaResponse {
+  row_count: number
+  column_count: number
+  numeric_count: number
+  categorical_count: number
+  quality_score: {
+    overall: number
+    grade: string
+    breakdown: { label: string; weight: number; score: number }[]
+    deductions: string[]
+  }
+  missing_analysis: {
+    total_missing: number
+    missing_pct: number
+    columns: { column: string; missing_count: number; missing_pct: number }[]
+    matrix: { columns: string[]; row_indices: number[]; matrix: number[][] } | null
+  }
+  distributions: {
+    column: string
+    count: number
+    mean: number | null
+    median: number | null
+    std: number | null
+    min: number | null
+    max: number | null
+    iqr: number | null
+    cv: number | null
+    zeros_count: number
+    skewness: number | null
+    skew_label: string
+    kurtosis: number | null
+    normality_test: string
+    normality_p: number | null
+    looks_normal: boolean | null
+  }[]
+  outliers: {
+    column: string
+    iqr_count: number
+    iqr_pct: number
+    zscore_count: number
+    zscore_pct: number
+    lower_bound: number | null
+    upper_bound: number | null
+    sample_values: (number | null)[]
+  }[]
+  correlations: {
+    pearson: CorrelationResponse & { method: string }
+    spearman: CorrelationResponse & { method: string }
+  }
+  recommendations: {
+    id: string
+    kind: 'scatter' | 'histogram' | 'bar' | 'box'
+    title: string
+    reason: string
+    x: (string | number | null)[]
+    y: (number | null)[]
+    x_label: string
+    y_label: string
+  }[]
 }
 
 export interface NumericStats {

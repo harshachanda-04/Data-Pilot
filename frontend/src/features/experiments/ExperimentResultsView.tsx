@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { Ban, Boxes, CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react'
+import { Ban, Boxes, CheckCircle2, Clock, Download, Loader2, RefreshCw, XCircle } from 'lucide-react'
 import { PlotlyChart } from '../../components/PlotlyChart'
 import { AlertBox, Badge, Button, Panel, SectionHeader, StatCard } from '../../components/ui'
 import { api, formatMetric, formatRelativeDate } from '../../lib/api'
@@ -312,9 +312,16 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
         action={
           <div className="flex flex-wrap items-center gap-2">
             {experiment.status === 'COMPLETED' && (
-              <Button size="sm" variant="primary" onClick={() => void handleRegisterModel()}>
-                <Boxes size={14} /> {regStatus ?? 'Register model'}
-              </Button>
+              <>
+                <a href={api.modelDownloadUrl(experiment.experiment_id)} className="inline-flex">
+                  <Button size="sm" variant="secondary">
+                    <Download size={14} /> Download model (.joblib)
+                  </Button>
+                </a>
+                <Button size="sm" variant="primary" onClick={() => void handleRegisterModel()}>
+                  <Boxes size={14} /> {regStatus ?? 'Register model'}
+                </Button>
+              </>
             )}
             {isRunning ? (
               <Button size="sm" variant="danger" onClick={onCancel}>

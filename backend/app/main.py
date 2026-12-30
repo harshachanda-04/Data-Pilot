@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.v1 import backup as backup_api
 from app.api.v1 import datasets as datasets_api
 from app.api.v1 import experiments as experiments_api
 from app.api.v1 import predictions as predictions_api
@@ -47,6 +48,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.dependency_overrides[predictions_api.get_settings] = lambda: cfg
     app.dependency_overrides[registry_api.get_storage] = lambda: storage
     app.dependency_overrides[registry_api.get_manager] = lambda: manager
+    app.dependency_overrides[backup_api.get_storage] = lambda: storage
+    app.dependency_overrides[backup_api.get_settings] = lambda: cfg
 
     @app.exception_handler(AppError)
     async def app_error_handler(_: Request, exc: AppError) -> JSONResponse:
@@ -81,6 +84,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 "max_cols": cfg.max_cols,
                 "default_budget_seconds": cfg.default_budget_seconds,
             },
+            "storage_mode": cfg.storage_mode,
+            "persistent": cfg.storage_mode == "local",
         }
 
     app.include_router(api_router, prefix=cfg.api_prefix)

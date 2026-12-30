@@ -22,6 +22,11 @@ class Settings:
     default_budget_seconds: int = field(
         default_factory=lambda: int(os.getenv("DATAPILOT_DEFAULT_BUDGET_SECONDS", "120"))
     )
+    storage_mode: str = field(
+        default_factory=lambda: (
+            "ephemeral" if os.getenv("DATAPILOT_STORAGE_MODE", "local").strip().lower() == "ephemeral" else "local"
+        )
+    )
     cors_origins: tuple[str, ...] = field(
         default_factory=lambda: tuple(
             origin.strip()

@@ -6,6 +6,7 @@ import {
   Boxes,
   Cpu,
   Database,
+  Download,
   FileBarChart,
   FlaskConical,
   GitCompare,
@@ -29,8 +30,10 @@ import {
 } from 'lucide-react'
 import { PlotlyChart } from './components/PlotlyChart'
 import { AlertBox, Badge, Button, EmptyState, Panel, SectionHeader } from './components/ui'
+import { AutoEdaView } from './features/datasets/AutoEdaView'
 import { DatasetCombineView } from './features/datasets/DatasetCombineView'
 import { DatasetProfileView } from './features/datasets/DatasetProfileView'
+import { BackupPanel } from './features/settings/BackupPanel'
 import { BatchPredictPanel } from './features/experiments/BatchPredictPanel'
 import { ExperimentResultsView } from './features/experiments/ExperimentResultsView'
 import { ExperimentSetupView } from './features/experiments/ExperimentSetupView'
@@ -72,6 +75,7 @@ type DatasetTab =
   | 'quality'
   | 'statistics'
   | 'correlations'
+  | 'eda'
   | 'preparation'
   | 'experiments'
   | 'exports'
@@ -310,6 +314,7 @@ export default function App() {
     { id: 'quality', label: 'Data Quality' },
     { id: 'statistics', label: 'Statistics' },
     { id: 'correlations', label: 'Correlations' },
+    { id: 'eda', label: 'Auto EDA' },
   ]
 
   const activityChart = useMemo(() => {
@@ -679,6 +684,20 @@ export default function App() {
             </AlertBox>
           )}
 
+          {health?.storage_mode === 'ephemeral' && nav !== 'settings' && (
+            <AlertBox tone="warning" title="Temporary server storage">
+              <div className="flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+                <span>
+                  Uploaded datasets, trained models, and history can be lost when the server restarts.
+                  Download a ZIP backup or individual files to keep your work.
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => setNav('settings')}>
+                  Backup & restore
+                </Button>
+              </div>
+            </AlertBox>
+          )}
+
           {/* DASHBOARD / OVERVIEW */}
           {nav === 'overview' && (
             <div className="space-y-5">
@@ -958,6 +977,11 @@ export default function App() {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <a href={api.datasetDownloadUrl(activeDataset.dataset_id)} className="inline-flex">
+                        <Button size="sm" variant="secondary">
+                          <Download size={14} /> Download dataset
+                        </Button>
+                      </a>
                       <Button size="sm" variant="secondary" onClick={() => setDatasetTab('preparation')}>
                         <Sliders size={14} /> Preparation
                       </Button>
@@ -1022,6 +1046,10 @@ export default function App() {
                       onGoToPreparation={() => setDatasetTab('preparation')}
                       onGoToExperiment={() => setDatasetTab('experiments')}
                     />
+                  )}
+
+                  {datasetTab === 'eda' && (
+                    <AutoEdaView profile={activeDataset} dark={dark} />
                   )}
 
                   {datasetTab === 'preparation' && (
@@ -1413,8 +1441,10 @@ export default function App() {
             <div className="space-y-5 max-w-3xl">
               <SectionHeader
                 title="Settings"
-                subtitle="Workspace preferences and active runtime resource limits."
+                subtitle="Workspace preferences, storage backup/restore, and active runtime resource limits."
               />
+
+              <BackupPanel onRestored={() => void refreshLists()} />
 
               <Panel className="p-5 space-y-4">
                 <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
