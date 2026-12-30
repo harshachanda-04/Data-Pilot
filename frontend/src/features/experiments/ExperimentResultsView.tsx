@@ -63,6 +63,7 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
 
   const isRunning = !['COMPLETED', 'FAILED', 'CANCELLED'].includes(experiment.status)
   const winner = experiment.models.find((m) => m.selected)
+  const pipelineArtifact = experiment.artifacts.find((a) => a.kind === 'pipeline')
   const skippedModels = experiment.models.filter((m) => m.status === 'skipped')
   const failedModels = experiment.models.filter((m) => m.status === 'failed')
   const completedCount = experiment.models.filter((m) => m.status === 'completed').length
@@ -313,11 +314,13 @@ export const ExperimentResultsView: React.FC<ExperimentResultsViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             {experiment.status === 'COMPLETED' && (
               <>
-                <a href={api.modelDownloadUrl(experiment.experiment_id)} className="inline-flex">
-                  <Button size="sm" variant="secondary">
-                    <Download size={14} /> Download model (.joblib)
-                  </Button>
-                </a>
+                {pipelineArtifact && (
+                  <a href={api.downloadUrl(pipelineArtifact.artifact_id)} className="inline-flex">
+                    <Button size="sm" variant="secondary">
+                      <Download size={14} /> Download model (.joblib)
+                    </Button>
+                  </a>
+                )}
                 <Button size="sm" variant="primary" onClick={() => void handleRegisterModel()}>
                   <Boxes size={14} /> {regStatus ?? 'Register model'}
                 </Button>
