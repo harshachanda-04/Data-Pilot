@@ -31,6 +31,7 @@ import {
 import { PlotlyChart } from './components/PlotlyChart'
 import { AlertBox, Badge, Button, EmptyState, Panel, SectionHeader } from './components/ui'
 import { AutoEdaView } from './features/datasets/AutoEdaView'
+import { CleaningAssistantView } from './features/datasets/CleaningAssistantView'
 import { DatasetCombineView } from './features/datasets/DatasetCombineView'
 import { DatasetProfileView } from './features/datasets/DatasetProfileView'
 import { BackupPanel } from './features/settings/BackupPanel'
@@ -76,6 +77,7 @@ type DatasetTab =
   | 'statistics'
   | 'correlations'
   | 'eda'
+  | 'cleaning'
   | 'preparation'
   | 'experiments'
   | 'exports'
@@ -315,6 +317,7 @@ export default function App() {
     { id: 'statistics', label: 'Statistics' },
     { id: 'correlations', label: 'Correlations' },
     { id: 'eda', label: 'Auto EDA' },
+    { id: 'cleaning', label: 'Cleaning Assistant' },
   ]
 
   const activityChart = useMemo(() => {
@@ -1050,6 +1053,16 @@ export default function App() {
 
                   {datasetTab === 'eda' && (
                     <AutoEdaView profile={activeDataset} dark={dark} />
+                  )}
+
+                  {datasetTab === 'cleaning' && (
+                    <CleaningAssistantView
+                      profile={activeDataset}
+                      onProfileUpdated={(next) => {
+                        setActiveDataset(next)
+                        void refreshLists()
+                      }}
+                    />
                   )}
 
                   {datasetTab === 'preparation' && (

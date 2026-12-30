@@ -18,6 +18,12 @@ from app.schemas.dataset import (
     TargetCheckResponse,
 )
 from app.schemas.experiment import PreparationPreviewRequest, PreparationPreviewResponse
+from app.services.cleaning_service import (
+    analyze_cleaning_issues,
+    apply_cleaning,
+    preview_cleaning,
+    undo_cleaning,
+)
 from app.services.eda_service import compute_automated_eda
 from app.services.merge_service import (
     analyze_compatibility,
@@ -186,6 +192,50 @@ def get_dataset_eda(
 ) -> dict[str, object]:
     df = read_stored_dataframe(storage, dataset_id, settings)
     return compute_automated_eda(df)
+
+
+class CleaningOpsRequest(BaseModel):
+    operations: list[dict[str, object]]
+
+
+@router.get("/{dataset_id}/cleaning/analyze")
+def analyze_dataset_cleaning(
+    dataset_id: str,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    df = read_stored_dataframe(storage, dataset_id, settings)
+    return analyze_cleaning_issues(df, storage, dataset_id)
+
+
+@router.post("/{dataset_id}/cleaning/preview")
+def preview_dataset_cleaning(
+    dataset_id: str,
+    payload: CleaningOpsRequest,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    df = read_stored_dataframe(storage, dataset_id, settings)
+    return preview_cleaning(df, payload.operations)
+
+
+@router.post("/{dataset_id}/cleaning/apply")
+def apply_dataset_cleaning(
+    dataset_id: str,
+    payload: CleaningOpsRequest,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    return apply_cleaning(dataset_id, payload.operations, storage, settings)
+
+
+@router.post("/{dataset_id}/cleaning/undo")
+def undo_dataset_cleaning(
+    dataset_id: str,
+    storage: LocalStorage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    return undo_cleaning(dataset_id, storage, settings)
 
 
 @router.get("/{dataset_id}/download")

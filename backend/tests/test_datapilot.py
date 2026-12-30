@@ -589,3 +589,63 @@ def test_downloads_backup_restore_and_auto_eda(client: TestClient) -> None:
     assert bad_res.status_code == 400
 
 
+def test_intelligent_cleaning_assistant_and_undo(client: TestClient) -> None:
+    dirty = (
+        "price,income,status,region\n"
+        "\"$1,000\",50,Yes,north\n"
+        "\"$2,000\",52,yes ,north\n"
+        "\"$1,500\",51,YES,south\n"
+        "\"$1,500\",51,YES,south\n"
+        "\"$3,000\",,Yes,south\n"
+        "\"$4,000\",5000,yes,north\n"
+        "\"$1,200\",49,No,east\n"
+        "\"$1,800\",53,no ,east\n"
+    ).encode("utf-8")
+    up = client.post("/api/v1/datasets", files={"file": ("dirty.csv", dirty, "text/csv")})
+    assert up.status_code == 201
+    did = up.json()["dataset_id"]
+    orig_fp = up.json()["content_fingerprint"]
+
+    an = client.get(f"/api/v1/datasets/{did}/cleaning/analyze")
+    assert an.status_code == 200, an.text
+    body = an.json()
+    assert body["duplicates"]["count"] == 1
+    assert any(w["column"] == "price" and w["suggested_type"] == "numeric" for w in body["wrong_types"])
+    inc_mr = next(m for m in body["missing_recommendations"] if m["column"] == "income")
+    assert inc_mr["recommended_strategy"] == "median"
+    cat_cols = {c["column"] for c in body["inconsistent_categories"]}
+    assert "status" in cat_cols
+
+    status_map = next(c["mapping"] for c in body["inconsistent_categories"] if c["column"] == "status")
+    ops = [
+        {"kind": "drop_duplicates"},
+        {"kind": "convert_type", "column": "price", "target_type": "numeric"},
+        {"kind": "fill_missing", "column": "income", "strategy": "median"},
+        {"kind": "normalize_categories", "column": "status", "mapping": status_map},
+    ]
+
+    # Preview must NOT mutate stored dataset
+    prev = client.post(f"/api/v1/datasets/{did}/cleaning/preview", json={"operations": ops})
+    assert prev.status_code == 200, prev.text
+    pv = prev.json()
+    assert pv["rows_before"] == 8 and pv["rows_after"] == 7
+    assert pv["missing_after"] == 0 and pv["duplicates_after"] == 0
+    assert client.get(f"/api/v1/datasets/{did}").json()["row_count"] == 8
+
+    # Apply mutates + creates undo snapshot
+    ap = client.post(f"/api/v1/datasets/{did}/cleaning/apply", json={"operations": ops})
+    assert ap.status_code == 200, ap.text
+    assert ap.json()["undo_steps_available"] == 1
+    assert ap.json()["profile"]["row_count"] == 7
+    assert ap.json()["profile"]["missing_cells"] == 0
+    assert ap.json()["profile"]["duplicate_row_count"] == 0
+
+    # Undo restores exact original bytes & fingerprint
+    un = client.post(f"/api/v1/datasets/{did}/cleaning/undo")
+    assert un.status_code == 200, un.text
+    assert un.json()["undo_steps_available"] == 0
+    assert un.json()["profile"]["row_count"] == 8
+    assert un.json()["profile"]["content_fingerprint"] == orig_fp
+
+
+

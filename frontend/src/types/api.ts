@@ -108,6 +108,76 @@ export interface AutoEdaResponse {
   }[]
 }
 
+export interface CleaningOperation {
+  kind: 'drop_duplicates' | 'convert_type' | 'fill_missing' | 'normalize_categories'
+  column?: string
+  target_type?: 'numeric' | 'datetime'
+  strategy?: 'median' | 'mean' | 'mode' | 'constant' | 'drop_rows' | 'drop_column'
+  fill_value?: string
+  mapping?: Record<string, string>
+}
+
+export interface CleaningAnalysisResponse {
+  row_count: number
+  column_count: number
+  duplicates: { count: number; sample_rows: Record<string, unknown>[] }
+  wrong_types: {
+    column: string
+    current_type: string
+    suggested_type: 'numeric' | 'datetime'
+    confidence: number
+    sample_values: string[]
+    reason: string
+  }[]
+  missing_recommendations: {
+    column: string
+    inferred_type: string
+    missing_count: number
+    missing_pct: number
+    recommended_strategy: 'median' | 'mean' | 'mode' | 'constant' | 'drop_column'
+    reason: string
+  }[]
+  inconsistent_categories: {
+    column: string
+    mapping: Record<string, string>
+    affected_rows: number
+    variants_found: number
+    examples: string[]
+  }[]
+  undo_steps_available: number
+  history: { step_id: string; summary: string; applied_at: string }[]
+}
+
+export interface CleaningPreviewResponse {
+  rows_before: number
+  rows_after: number
+  columns_before: number
+  columns_after: number
+  missing_before: number
+  missing_after: number
+  duplicates_before: number
+  duplicates_after: number
+  changes: string[]
+  before_columns: string[]
+  after_columns: string[]
+  before_rows: Record<string, unknown>[]
+  after_rows: Record<string, unknown>[]
+}
+
+export interface CleaningApplyResponse {
+  applied: boolean
+  changes: string[]
+  undo_steps_available: number
+  profile: DatasetProfile
+}
+
+export interface CleaningUndoResponse {
+  undone: boolean
+  reverted_step: string
+  undo_steps_available: number
+  profile: DatasetProfile
+}
+
 export interface NumericStats {
   min: number | null
   p25: number | null

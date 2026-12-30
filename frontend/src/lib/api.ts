@@ -3,6 +3,11 @@ import type {
   BackupImportResponse,
   BackupStatusResponse,
   BatchInspectResponse,
+  CleaningAnalysisResponse,
+  CleaningApplyResponse,
+  CleaningOperation,
+  CleaningPreviewResponse,
+  CleaningUndoResponse,
   BatchPredictResponse,
   CombinePayload,
   CombinePreviewResponse,
@@ -117,6 +122,26 @@ export const api = {
 
   getDatasetEda: (id: string) =>
     request<AutoEdaResponse>(`/api/v1/datasets/${id}/eda`),
+
+  analyzeCleaning: (id: string) =>
+    request<CleaningAnalysisResponse>(`/api/v1/datasets/${id}/cleaning/analyze`),
+
+  previewCleaning: (id: string, operations: CleaningOperation[]) =>
+    request<CleaningPreviewResponse>(`/api/v1/datasets/${id}/cleaning/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operations }),
+    }),
+
+  applyCleaning: (id: string, operations: CleaningOperation[]) =>
+    request<CleaningApplyResponse>(`/api/v1/datasets/${id}/cleaning/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operations }),
+    }),
+
+  undoCleaning: (id: string) =>
+    request<CleaningUndoResponse>(`/api/v1/datasets/${id}/cleaning/undo`, { method: 'POST' }),
 
   datasetDownloadUrl: (id: string) => `${API_BASE}/api/v1/datasets/${id}/download`,
 
